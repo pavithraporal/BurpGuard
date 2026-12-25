@@ -1,4 +1,5 @@
 
+from contextlib import closing
 import sqlite3
 from datetime import datetime, timedelta
 
@@ -12,7 +13,8 @@ from detection_config import (
 )
 
 
-def count_recent_failures(host, timestamp):
+def count_recent_failures(host, timestamp, db_path=None):
+    target = DB_PATH if db_path is None else db_path
 
     end_time = datetime.fromisoformat(
         timestamp.replace("Z", "+00:00")
@@ -22,7 +24,7 @@ def count_recent_failures(host, timestamp):
         seconds=TIME_WINDOW_SECONDS
     )
 
-    with sqlite3.connect(DB_PATH, timeout=5) as conn:
+    with closing(sqlite3.connect(target, timeout=5)) as conn:
 
         result = conn.execute("""
             SELECT COUNT(*)
@@ -40,14 +42,15 @@ def count_recent_failures(host, timestamp):
     return result[0]
 
 
-def detect_threat(event):
+def detect_threat(event, db_path=None):
 
     if event["outcome"] != "FAILURE":
         return None
 
     failure_count = count_recent_failures(
         event["host"],
-        event["timestamp"]
+        event["timestamp"],
+        db_path=db_path
     )
 
     if failure_count < FAILURE_THRESHOLD:
