@@ -1,6 +1,6 @@
 
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 import sqlite3
 from pathlib import Path
 
@@ -15,9 +15,16 @@ def _resolve_db_path(db_path=None):
 
 
 def parse_utc_timestamp(timestamp):
-    if not isinstance(timestamp, str) or not timestamp.endswith("Z"):
+    if (
+        not isinstance(timestamp, str)
+        or not timestamp.endswith("Z")
+        or "T" not in timestamp
+    ):
         raise ValueError("Timestamp must be UTC")
-    return datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    parsed = datetime.fromisoformat(timestamp[:-1] + "+00:00")
+    if parsed.tzinfo is None or parsed.utcoffset() != timedelta(0):
+        raise ValueError("Timestamp must be UTC")
+    return parsed
 
 
 def open_connection(db_path=None, timeout=SQLITE_TIMEOUT_SECONDS):

@@ -728,7 +728,12 @@ public class DashboardPanel extends JPanel {
     }
 
     private void exportActiveTabCsv() {
-        boolean exportEvents = tabbedPane.getSelectedIndex() == 1;
+        int activeTab = tabbedPane.getSelectedIndex();
+        if (activeTab != 0 && activeTab != 1) {
+            messageLabel.setText("Switch to Alerts or Event History tab to export CSV.");
+            return;
+        }
+        boolean exportEvents = activeTab == 1;
         String defaultName = exportEvents ? "burpguard-events.csv" : "burpguard-alerts.csv";
         String csvContent = exportEvents
             ? CsvExporter.formatEventsCsv(currentEvents)

@@ -252,6 +252,50 @@ class TestPhase10MonitoringAndSettings(unittest.TestCase):
         self.assertEqual(wrong_method.status_code, 405)
         self.assertEqual(wrong_method.get_json(), {"status": "error", "message": "Method not allowed"})
 
+    def test_corrupt_settings_file_falls_back_to_defaults(self):
+        settings_file = self.db_path.parent / "detection_settings.json"
+        for bad_content in [
+            "{not-valid-json",
+            '{"failure_threshold": 999, "time_window_seconds": 60, "alert_cooldown_seconds": 120}',
+            '{"failure_threshold": true, "time_window_seconds": 60, "alert_cooldown_seconds": 120}',
+        ]:
+            with self.subTest(bad_content=bad_content):
+                settings_file.write_text(bad_content, encoding="utf-8")
+                reloaded = create_app(token=SYNTHETIC_TOKEN, db_path=self.db_path)
+                resp = reloaded.test_client().get("/api/settings", headers=self.auth_headers)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(
+                    resp.get_json()["settings"],
+                    {
+                        "failure_threshold": 5,
+                        "time_window_seconds": 60,
+                        "alert_cooldown_seconds": 120,
+                    },
+                )
+
+    def test_malformed_json_primitives_and_settings_edge_cases(self):
+        for body in ["[]", "123", "false", '"string"', "null"]:
+            with self.subTest(body=body):
+                resp = self.client.post(
+                    "/api/events",
+                    data=body,
+                    headers={**self.auth_headers, "Content-Type": "application/json"},
+                )
+                self.assertEqual(resp.status_code, 400)
+                upd = self.client.put(
+                    "/api/settings",
+                    data=body,
+                    headers={**self.auth_headers, "Content-Type": "application/json"},
+                )
+                self.assertEqual(upd.status_code, 400)
+
+        bad_ct = self.client.put(
+            "/api/settings",
+            data="plain",
+            headers={**self.auth_headers, "Content-Type": "text/plain"},
+        )
+        self.assertEqual(bad_ct.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

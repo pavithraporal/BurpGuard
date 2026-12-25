@@ -64,17 +64,26 @@ class TestValidator(unittest.TestCase):
         )
 
     def test_timestamp_validation(self):
-        self.assertEqual(
-            validate_event(make_event(timestamp="2026-12-25T12:00:00+00:00")),
-            "Timestamp must be UTC",
-        )
-        self.assertEqual(
-            validate_event(make_event(timestamp="not-a-timestampZ")),
-            "Invalid timestamp",
-        )
-        self.assertEqual(
-            validate_event(make_event(timestamp=12345)),
-            "Timestamp must be UTC",
+        for bad_ts in [
+            "2026-12-25T12:00:00+00:00",
+            12345,
+        ]:
+            self.assertEqual(
+                validate_event(make_event(timestamp=bad_ts)),
+                "Timestamp must be UTC",
+            )
+        for bad_utc in [
+            "not-a-timestampZ",
+            "2026-12-25Z",
+            "2026-12-25T12:00:00+02:00Z",
+            "2026-12-25TZ",
+        ]:
+            self.assertEqual(
+                validate_event(make_event(timestamp=bad_utc)),
+                "Invalid timestamp",
+            )
+        self.assertIsNone(
+            validate_event(make_event(timestamp="2026-12-25T12:00:00.123456Z"))
         )
 
     def test_host_scope_validation(self):

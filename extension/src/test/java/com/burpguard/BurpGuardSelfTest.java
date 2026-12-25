@@ -74,6 +74,12 @@ public final class BurpGuardSelfTest {
         ), "parser_non_ok_status");
         checkThrows(() -> AlertParser.parseAlertsResponse("{".repeat(30) + "}".repeat(30)), "parser_max_depth");
         checkThrows(() -> AlertParser.parseAlertsResponse(" ".repeat(256 * 1024 + 1)), "parser_oversized");
+        checkThrows(() -> AlertParser.parseAlertsResponse(
+            "{\"status\":\"ok\",\"alerts\":[{\"id\":1,\"detection_type\":\"X\",\"severity\":\"MEDIUM\",\"host\":\"a\\u12\",\"timestamp\":\"2026-12-25T12:00:00Z\",\"failure_count\":5,\"threshold\":5,\"window_seconds\":60}],\"count\":1,\"total\":1,\"limit\":50,\"offset\":0}"
+        ), "parser_rejects_bad_unicode");
+        checkThrows(() -> AlertParser.parseAlertsResponse(
+            "{\"status\":\"ok\",\"alerts\":[],\"count\":0,\"total\":0,\"limit\":50,\"offset\":0} extra"
+        ), "parser_rejects_trailing_content");
 
         check("NO_ALERT".equals(AlertParser.parseEventStatus(
             "{\"status\":\"received\",\"detection_status\":\"NO_ALERT\",\"event_id\":1,\"alert_id\":null}"
@@ -229,10 +235,22 @@ public final class BurpGuardSelfTest {
             DashboardPanel panel = new DashboardPanel(client);
             panel.shutdown();
             panel.shutdown();
+            panel.refreshAsync(); // must safely no-op after shutdown
             check(panel.isDisposed(), "dashboard_shutdown_idempotent");
         } finally {
             server.stop(0);
         }
+
+        // Backend outage check against closed loopback port
+        BackendClient offlineClient = new BackendClient("http://127.0.0.1:" + port, TOKEN, outLogs::add, errLogs::add);
+        check(Boolean.FALSE.equals(offlineClient.checkHealth().get(3, TimeUnit.SECONDS)), "client_outage_health_false");
+        boolean outageFetchFailed = false;
+        try {
+            offlineClient.fetchAlerts(50).get(3, TimeUnit.SECONDS);
+        } catch (Exception ex) {
+            outageFetchFailed = true;
+        }
+        check(outageFetchFailed, "client_outage_fetch_fails");
     }
 
     private static void waitForLog(java.util.function.BooleanSupplier condition, long timeoutMs)
