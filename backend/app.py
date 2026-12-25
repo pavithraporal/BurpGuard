@@ -80,6 +80,10 @@ def _parse_bounded_int(raw_value, name, minimum, maximum):
     return value, None
 
 
+def _has_duplicate_params(args):
+    return any(len(values) > 1 for _, values in args.lists())
+
+
 def _parse_time_range(args):
     since = args.get("since")
     until = args.get("until")
@@ -185,6 +189,13 @@ def create_app(token=None, db_path=None):
                     "message": "Unauthorized"
                 }), 401
 
+    @app.after_request
+    def apply_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
     @app.route("/health", methods=["GET"])
     def health():
 
@@ -195,6 +206,12 @@ def create_app(token=None, db_path=None):
 
     @app.route("/api/alerts", methods=["GET"])
     def get_alerts():
+
+        if _has_duplicate_params(request.args):
+            return jsonify({
+                "status": "error",
+                "message": "Duplicate query parameter"
+            }), 400
 
         unexpected = set(request.args.keys()) - ALLOWED_ALERT_PARAMS
         if unexpected:
@@ -291,6 +308,12 @@ def create_app(token=None, db_path=None):
     @app.route("/api/events", methods=["GET"])
     def get_events():
 
+        if _has_duplicate_params(request.args):
+            return jsonify({
+                "status": "error",
+                "message": "Duplicate query parameter"
+            }), 400
+
         unexpected = set(request.args.keys()) - ALLOWED_EVENT_PARAMS
         if unexpected:
             return jsonify({
@@ -376,6 +399,12 @@ def create_app(token=None, db_path=None):
 
     @app.route("/api/analytics", methods=["GET"])
     def get_analytics():
+
+        if _has_duplicate_params(request.args):
+            return jsonify({
+                "status": "error",
+                "message": "Duplicate query parameter"
+            }), 400
 
         unexpected = set(request.args.keys()) - ALLOWED_ANALYTICS_PARAMS
         if unexpected:
@@ -573,6 +602,20 @@ def create_app(token=None, db_path=None):
             "detection_status": detection_status,
             "alert_id": alert_id
         }), 200
+
+    @app.errorhandler(404)
+    def not_found(error):
+        return jsonify({
+            "status": "error",
+            "message": "Not found"
+        }), 404
+
+    @app.errorhandler(405)
+    def method_not_allowed(error):
+        return jsonify({
+            "status": "error",
+            "message": "Method not allowed"
+        }), 405
 
     @app.errorhandler(413)
     def payload_too_large(error):

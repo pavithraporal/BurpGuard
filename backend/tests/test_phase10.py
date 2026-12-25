@@ -227,6 +227,31 @@ class TestPhase10MonitoringAndSettings(unittest.TestCase):
         self.assertTrue(settings_file.exists())
         self.assertEqual(settings_file.stat().st_mode & 0o777, 0o600)
 
+    def test_security_headers_duplicate_params_and_json_errors(self):
+        health = self.client.get("/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(health.headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(health.headers.get("Cache-Control"), "no-store")
+
+        for path in [
+            "/api/alerts?limit=10&limit=20",
+            "/api/events?limit=10&limit=20",
+            "/api/analytics?bucket_minutes=5&bucket_minutes=10",
+        ]:
+            with self.subTest(path=path):
+                dup = self.client.get(path, headers=self.auth_headers)
+                self.assertEqual(dup.status_code, 400)
+                self.assertEqual(dup.get_json()["message"], "Duplicate query parameter")
+
+        missing = self.client.get("/api/does-not-exist", headers=self.auth_headers)
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.get_json(), {"status": "error", "message": "Not found"})
+
+        wrong_method = self.client.delete("/api/alerts", headers=self.auth_headers)
+        self.assertEqual(wrong_method.status_code, 405)
+        self.assertEqual(wrong_method.get_json(), {"status": "error", "message": "Method not allowed"})
+
 
 if __name__ == "__main__":
     unittest.main()

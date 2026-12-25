@@ -130,7 +130,7 @@ public class BackendClient {
                 .timeout(Duration.ofSeconds(3))
                 .header("Content-Type", "application/json")
                 .header("X-BurpGuard-Token", token)
-                .POST(HttpRequest.BodyPublishers.ofString(json))
+                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
                 .build();
 
             client.sendAsync(
@@ -298,7 +298,7 @@ public class BackendClient {
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .header("X-BurpGuard-Token", token)
-                .PUT(HttpRequest.BodyPublishers.ofString(settings.toJson()))
+                .PUT(HttpRequest.BodyPublishers.ofString(settings.toJson(), StandardCharsets.UTF_8))
                 .build();
         } catch (RuntimeException error) {
             pendingAux.release();
