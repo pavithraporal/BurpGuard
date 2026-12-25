@@ -12,12 +12,6 @@ Burp Suite Montoya extension and local Flask/SQLite backend for passive authenti
 - **Safe metadata-only CSV export** with RFC 4180 quoting and spreadsheet formula-injection neutralization (`'`).
 - **Offline, dependency-minimal engineering:** Zero third-party Java runtime dependencies (stdlib JSON parser & `HttpClient`), reproducible release archive with `SHA256SUMS`, and idempotent Kali Linux scripts.
 
-## Screenshots
-- *Dashboard — Alerts & Summary Metrics:* `<!-- Add screenshot: docs/screenshots/alerts.png -->`
-- *Event History & Filters:* `<!-- Add screenshot: docs/screenshots/events.png -->`
-- *Activity Timeline:* `<!-- Add screenshot: docs/screenshots/timeline.png -->`
-- *Detection Settings:* `<!-- Add screenshot: docs/screenshots/settings.png -->`
-
 ## Architecture Summary
 - **`extension/`** (Java 21, Maven, Montoya API `2026.7`, `provided` scope): `BurpGuard`, `TrafficHandler`, `AuthEvent`, `BackendClient`, `AlertParser`, `CsvExporter`, `ActivityTimelinePanel`, `DashboardPanel`, and monitoring DTO records.
 - **`backend/`** (Python 3.13, Flask `3.1.3`, SQLite): `app.py` (`create_app` factory, import-safe), `validator.py`, `storage.py`, `alert_storage.py`, `detector.py`, `detection_config.py`.
