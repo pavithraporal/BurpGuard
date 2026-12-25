@@ -1,21 +1,37 @@
 
 from contextlib import closing
+from datetime import datetime
 import sqlite3
 from pathlib import Path
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 DB_PATH = DATA_DIR / "burpguard.db"
+SQLITE_TIMEOUT_SECONDS = 5
+SQLITE_BUSY_TIMEOUT_MS = 5000
 
 
 def _resolve_db_path(db_path=None):
     return Path(db_path) if db_path is not None else DB_PATH
 
 
+def parse_utc_timestamp(timestamp):
+    if not isinstance(timestamp, str) or not timestamp.endswith("Z"):
+        raise ValueError("Timestamp must be UTC")
+    return datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+
+
+def open_connection(db_path=None, timeout=SQLITE_TIMEOUT_SECONDS):
+    target = _resolve_db_path(db_path)
+    conn = sqlite3.connect(target, timeout=timeout)
+    conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS}")
+    return conn
+
+
 def initialize_database(db_path=None):
     target = _resolve_db_path(db_path)
     target.parent.mkdir(mode=0o700, exist_ok=True)
 
-    with closing(sqlite3.connect(target)) as conn:
+    with closing(open_connection(target)) as conn:
         with conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS auth_events (
@@ -43,7 +59,7 @@ def initialize_database(db_path=None):
 def store_event(event, db_path=None):
     target = _resolve_db_path(db_path)
 
-    with closing(sqlite3.connect(target, timeout=5)) as conn:
+    with closing(open_connection(target)) as conn:
         with conn:
             cursor = conn.execute("""
                 INSERT INTO auth_events (

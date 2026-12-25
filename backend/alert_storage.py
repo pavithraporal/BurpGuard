@@ -1,16 +1,13 @@
 
 from contextlib import closing
-import sqlite3
-from datetime import datetime, timedelta
+from datetime import timedelta
 
-from storage import DB_PATH
+from storage import open_connection, parse_utc_timestamp
 from detection_config import ALERT_COOLDOWN_SECONDS
 
 
 def initialize_alert_table(db_path=None):
-    target = DB_PATH if db_path is None else db_path
-
-    with closing(sqlite3.connect(target, timeout=5)) as conn:
+    with closing(open_connection(db_path)) as conn:
         with conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS security_alerts (
@@ -32,17 +29,17 @@ def initialize_alert_table(db_path=None):
 
 
 def store_alert(alert, db_path=None):
-    target = DB_PATH if db_path is None else db_path
-
-    current_time = datetime.fromisoformat(
-        alert["timestamp"].replace("Z", "+00:00")
-    )
+    current_time = parse_utc_timestamp(alert["timestamp"])
 
     cooldown_start = current_time - timedelta(
         seconds=ALERT_COOLDOWN_SECONDS
     )
 
-    with closing(sqlite3.connect(target, timeout=5)) as conn:
+    cooldown_end = current_time + timedelta(
+        seconds=ALERT_COOLDOWN_SECONDS
+    )
+
+    with closing(open_connection(db_path)) as conn:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
 
@@ -52,13 +49,13 @@ def store_alert(alert, db_path=None):
                 WHERE host = ?
                 AND detection_type = ?
                 AND julianday(timestamp) > julianday(?)
-                AND julianday(timestamp) <= julianday(?)
+                AND julianday(timestamp) < julianday(?)
                 LIMIT 1
             """, (
                 alert["host"],
                 alert["detection_type"],
                 cooldown_start.isoformat(),
-                current_time.isoformat()
+                cooldown_end.isoformat()
             )).fetchone()
 
             if existing:
@@ -96,8 +93,6 @@ def list_alerts(
     severity=None,
     detection_type=None
 ):
-    target = DB_PATH if db_path is None else db_path
-
     clauses = []
     params = []
 
@@ -115,7 +110,7 @@ def list_alerts(
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
-    with closing(sqlite3.connect(target, timeout=5)) as conn:
+    with closing(open_connection(db_path)) as conn:
         total = conn.execute(
             f"SELECT COUNT(*) FROM security_alerts {where_sql}",
             params

@@ -1,5 +1,6 @@
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -10,7 +11,13 @@ BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from storage import initialize_database, store_event
+from storage import (
+    SQLITE_BUSY_TIMEOUT_MS,
+    initialize_database,
+    open_connection,
+    parse_utc_timestamp,
+    store_event,
+)
 from detector import detect_threat, count_recent_failures
 from alert_storage import initialize_alert_table, list_alerts, store_alert
 from detection_config import (
@@ -236,6 +243,48 @@ class TestDetectionAndCooldown(unittest.TestCase):
         )
         self.assertEqual(sqli_total, 0)
         self.assertEqual(sqli_alerts, [])
+
+    def test_concurrent_store_alert_creates_single_alert(self):
+        barrier = threading.Barrier(8)
+        results = []
+        errors = []
+        lock = threading.Lock()
+
+        def worker(offset_ms):
+            try:
+                barrier.wait(timeout=5)
+                ts = BASE_TIME + timedelta(milliseconds=offset_ms)
+                alert_id = store_alert(make_alert(ts, host=HOST_A), db_path=self.db_path)
+                with lock:
+                    results.append(alert_id)
+            except Exception as exc:
+                with lock:
+                    errors.append(exc)
+
+        threads = [
+            threading.Thread(target=worker, args=(i,))
+            for i in range(8)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 8)
+        created = [r for r in results if r is not None]
+        self.assertEqual(len(created), 1)
+        self.assertEqual(self._count_alerts(HOST_A), 1)
+
+    def test_open_connection_busy_timeout_and_timestamp_helper(self):
+        with closing(open_connection(self.db_path)) as conn:
+            timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.assertEqual(timeout, SQLITE_BUSY_TIMEOUT_MS)
+
+        parsed = parse_utc_timestamp("2026-12-25T12:00:00Z")
+        self.assertEqual(parsed.utcoffset(), timedelta(0))
+        with self.assertRaises(ValueError):
+            parse_utc_timestamp("2026-12-25T12:00:00+00:00")
 
 
 if __name__ == "__main__":

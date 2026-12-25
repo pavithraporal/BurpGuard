@@ -1,6 +1,7 @@
 
 import re
-from datetime import datetime
+
+from storage import parse_utc_timestamp
 
 REQUIRED_FIELDS = {
     "request_id",
@@ -32,7 +33,7 @@ def validate_event(event):
         return "Timestamp must be UTC"
 
     try:
-        datetime.fromisoformat(timestamp)
+        parse_utc_timestamp(timestamp)
     except ValueError:
         return "Invalid timestamp"
 

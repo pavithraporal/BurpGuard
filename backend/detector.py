@@ -1,9 +1,8 @@
 
 from contextlib import closing
-import sqlite3
-from datetime import datetime, timedelta
+from datetime import timedelta
 
-from storage import DB_PATH
+from storage import open_connection, parse_utc_timestamp
 
 from detection_config import (
     FAILURE_THRESHOLD,
@@ -14,17 +13,13 @@ from detection_config import (
 
 
 def count_recent_failures(host, timestamp, db_path=None):
-    target = DB_PATH if db_path is None else db_path
-
-    end_time = datetime.fromisoformat(
-        timestamp.replace("Z", "+00:00")
-    )
+    end_time = parse_utc_timestamp(timestamp)
 
     start_time = end_time - timedelta(
         seconds=TIME_WINDOW_SECONDS
     )
 
-    with closing(sqlite3.connect(target, timeout=5)) as conn:
+    with closing(open_connection(db_path)) as conn:
 
         result = conn.execute("""
             SELECT COUNT(*)
