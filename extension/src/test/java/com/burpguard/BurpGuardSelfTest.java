@@ -1,6 +1,8 @@
 package com.burpguard;
 
 import com.sun.net.httpserver.HttpServer;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -241,6 +243,88 @@ public final class BurpGuardSelfTest {
         }
     }
 
+    private static void testPhase10ParsersAndCsv() {
+        String eventsJson = """
+            {
+              "status": "ok",
+              "events": [
+                {
+                  "id": 1,
+                  "request_id": 9,
+                  "timestamp": "2026-12-25T12:00:00Z",
+                  "host": "lab-1.web-security-academy.net",
+                  "port": 443,
+                  "https": true,
+                  "method": "POST",
+                  "path": "/login",
+                  "status_code": 200,
+                  "outcome": "FAILURE"
+                }
+              ],
+              "count": 1,
+              "total": 1,
+              "limit": 50,
+              "offset": 0
+            }
+            """;
+        EventResponse evResp = AlertParser.parseEventsResponse(eventsJson);
+        check(evResp.total() == 1 && evResp.events().get(0).https(), "parser_events_valid");
+
+        String analyticsJson = """
+            {
+              "status": "ok",
+              "total_events": 7,
+              "failure_events": 5,
+              "unknown_events": 2,
+              "total_alerts": 1,
+              "monitored_hosts": 2,
+              "hosts": ["a.web-security-academy.net", "b.web-security-academy.net"],
+              "severity_counts": {"LOW": 0, "MEDIUM": 1, "HIGH": 0, "CRITICAL": 0},
+              "timeline": [
+                {"bucket_start": "2026-12-25T12:00:00Z", "total_events": 5, "failure_events": 5, "unknown_events": 0, "alerts": 1}
+              ]
+            }
+            """;
+        AnalyticsSummary sum = AlertParser.parseAnalyticsResponse(analyticsJson);
+        check(sum.totalEvents() == 7 && sum.monitoredHosts() == 2 && sum.timeline().size() == 1, "parser_analytics_valid");
+
+        String settingsJson = """
+            {"status":"ok","settings":{"failure_threshold":5,"time_window_seconds":60,"alert_cooldown_seconds":120}}
+            """;
+        DetectionSettings s = AlertParser.parseSettingsResponse(settingsJson);
+        check(s.failureThreshold() == 5 && s.timeWindowSeconds() == 60 && s.alertCooldownSeconds() == 120, "parser_settings_valid");
+        checkThrows(() -> new DetectionSettings(0, 60, 120), "settings_rejects_low_threshold");
+        checkThrows(() -> new DetectionSettings(5, 9, 120), "settings_rejects_low_window");
+        checkThrows(() -> new DetectionSettings(5, 60, 999999), "settings_rejects_high_cooldown");
+
+        // CSV formula-injection neutralization & RFC 4180 quoting
+        check("'=SUM(A1)".equals(CsvExporter.escapeCell("=SUM(A1)")), "csv_neutralizes_equals");
+        check("'+cmd".equals(CsvExporter.escapeCell("+cmd")), "csv_neutralizes_plus");
+        check("'-1+1".equals(CsvExporter.escapeCell("-1+1")), "csv_neutralizes_minus");
+        check("'@SUM(1)".equals(CsvExporter.escapeCell("@SUM(1)")), "csv_neutralizes_at");
+        check("'  =1+1".equals(CsvExporter.escapeCell("  =1+1")), "csv_neutralizes_leading_ws_formula");
+        check("\"'\\t=1\"".equals(CsvExporter.escapeCell("\t=1")) || "'\\t=1".equals(CsvExporter.escapeCell("\t=1")) || CsvExporter.escapeCell("\t=1").startsWith("'"), "csv_neutralizes_tab");
+        check("\"a,b\"".equals(CsvExporter.escapeCell("a,b")), "csv_quotes_comma");
+        check("\"say \"\"hi\"\"\"".equals(CsvExporter.escapeCell("say \"hi\"")), "csv_escapes_quotes");
+        check("42".equals(CsvExporter.escapeCell(42)), "csv_preserves_number");
+
+        String csv = CsvExporter.formatAlertsCsv(List.of(new AlertRecord(
+            1L, "POTENTIAL_BRUTE_FORCE", "MEDIUM", "=evil.web-security-academy.net", "2026-12-25T12:00:00Z", 5, 5, 60
+        )));
+        check(csv.contains("'=evil.web-security-academy.net"), "csv_alerts_row_protected");
+
+        // ActivityTimelinePanel headless paint check
+        ActivityTimelinePanel timeline = new ActivityTimelinePanel();
+        timeline.setSize(640, 240);
+        BufferedImage img = new BufferedImage(640, 240, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g2 = img.createGraphics();
+        timeline.paint(g2); // empty state
+        timeline.setBuckets(sum.timeline(), null);
+        timeline.paint(g2); // populated state
+        g2.dispose();
+        check(timeline.getBucketCount() == 1, "timeline_paints_headless");
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 2) {
             List<String> outLogs = new CopyOnWriteArrayList<>();
@@ -262,12 +346,32 @@ public final class BurpGuardSelfTest {
             }
             waitForLog(() -> outLogs.stream().anyMatch(m -> m.contains("ALERT_CREATED")), 3000);
             check(outLogs.stream().anyMatch(m -> m.contains("ALERT_CREATED")), "e2e_alert_created_logged");
-            AlertResponse alerts = client.fetchAlerts(50).get(3, TimeUnit.SECONDS);
+            AlertResponse alerts = client.fetchAlerts(50, "e2e-lab.web-security-academy.net", "MEDIUM", null, null)
+                .get(3, TimeUnit.SECONDS);
             check(alerts.total() == 1 && alerts.count() == 1, "e2e_alert_created_and_fetched");
             AlertRecord r = alerts.alerts().get(0);
             check("e2e-lab.web-security-academy.net".equals(r.host())
                 && "MEDIUM".equals(r.severity())
                 && r.failureCount() == 5, "e2e_alert_fields_match");
+
+            EventResponse events = client.fetchEvents(50, "e2e-lab.web-security-academy.net", "FAILURE", null, null)
+                .get(3, TimeUnit.SECONDS);
+            check(events.total() == 5 && events.count() == 5, "e2e_events_fetched");
+
+            AnalyticsSummary analytics = client.fetchAnalytics("e2e-lab.web-security-academy.net", null, null, 5)
+                .get(3, TimeUnit.SECONDS);
+            check(analytics.totalEvents() == 5 && analytics.totalAlerts() == 1 && !analytics.timeline().isEmpty(),
+                "e2e_analytics_ok");
+
+            DetectionSettings defaults = client.fetchSettings().get(3, TimeUnit.SECONDS);
+            check(defaults.failureThreshold() == 5 && defaults.timeWindowSeconds() == 60 && defaults.alertCooldownSeconds() == 120,
+                "e2e_settings_defaults");
+
+            DetectionSettings updated = client.updateSettings(new DetectionSettings(3, 45, 90))
+                .get(3, TimeUnit.SECONDS);
+            check(updated.failureThreshold() == 3 && updated.timeWindowSeconds() == 45 && updated.alertCooldownSeconds() == 90,
+                "e2e_settings_updated");
+
             check(errLogs.isEmpty(), "e2e_no_client_errors");
             System.out.println("E2E_PASSED=" + passed);
             return;
@@ -275,6 +379,7 @@ public final class BurpGuardSelfTest {
 
         testAlertParser();
         testAuthEvent();
+        testPhase10ParsersAndCsv();
         testBackendClientLoopback();
         System.out.println("ALL_JAVA_SELF_TESTS_PASSED=" + passed);
     }

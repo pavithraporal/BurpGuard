@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -13,9 +14,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 public class BackendClient {
 
@@ -27,6 +31,8 @@ public class BackendClient {
 
     private final URI eventsEndpoint;
     private final URI alertsBaseEndpoint;
+    private final URI analyticsEndpoint;
+    private final URI settingsEndpoint;
     private final URI healthEndpoint;
     private final Consumer<String> outputLogger;
     private final Consumer<String> errorLogger;
@@ -34,6 +40,7 @@ public class BackendClient {
     private final String token;
     private final Semaphore pendingEvents = new Semaphore(32);
     private final Semaphore pendingAlerts = new Semaphore(2);
+    private final Semaphore pendingAux = new Semaphore(4);
 
     public BackendClient(MontoyaApi api) {
         this(
@@ -62,6 +69,8 @@ public class BackendClient {
 
         this.eventsEndpoint = URI.create(normalized + "/api/events");
         this.alertsBaseEndpoint = URI.create(normalized + "/api/alerts");
+        this.analyticsEndpoint = URI.create(normalized + "/api/analytics");
+        this.settingsEndpoint = URI.create(normalized + "/api/settings");
         this.healthEndpoint = URI.create(normalized + "/health");
         this.token = token;
         this.outputLogger = outputLogger;
@@ -182,31 +191,119 @@ public class BackendClient {
     }
 
     public CompletableFuture<AlertResponse> fetchAlerts(int limit) {
+        return fetchAlerts(limit, null, null, null, null);
+    }
+
+    public CompletableFuture<AlertResponse> fetchAlerts(
+        int limit,
+        String host,
+        String severity,
+        String since,
+        String until
+    ) {
         int boundedLimit = limit < 1
             ? DEFAULT_ALERT_LIMIT
             : Math.min(limit, MAX_ALERT_LIMIT);
 
-        if (!pendingAlerts.tryAcquire()) {
+        List<String> params = new ArrayList<>();
+        params.add(queryParam("limit", Integer.toString(boundedLimit)));
+        addOptionalParam(params, "host", host);
+        addOptionalParam(params, "severity", severity);
+        addOptionalParam(params, "since", since);
+        addOptionalParam(params, "until", until);
+
+        URI uri = URI.create(alertsBaseEndpoint + "?" + String.join("&", params));
+        return sendAuthenticatedGet(
+            uri,
+            pendingAlerts,
+            MAX_RESPONSE_BYTES,
+            AlertParser::parseAlertsResponse,
+            "Alert refresh already in progress."
+        );
+    }
+
+    public CompletableFuture<EventResponse> fetchEvents(
+        int limit,
+        String host,
+        String outcome,
+        String since,
+        String until
+    ) {
+        int boundedLimit = limit < 1
+            ? DEFAULT_ALERT_LIMIT
+            : Math.min(limit, MAX_ALERT_LIMIT);
+
+        List<String> params = new ArrayList<>();
+        params.add(queryParam("limit", Integer.toString(boundedLimit)));
+        addOptionalParam(params, "host", host);
+        addOptionalParam(params, "outcome", outcome);
+        addOptionalParam(params, "since", since);
+        addOptionalParam(params, "until", until);
+
+        URI uri = URI.create(eventsEndpoint + "?" + String.join("&", params));
+        return sendAuthenticatedGet(
+            uri,
+            pendingAux,
+            MAX_RESPONSE_BYTES,
+            AlertParser::parseEventsResponse,
+            "Event history request already in progress."
+        );
+    }
+
+    public CompletableFuture<AnalyticsSummary> fetchAnalytics(
+        String host,
+        String since,
+        String until,
+        int bucketMinutes
+    ) {
+        int boundedBucket = Math.max(1, Math.min(bucketMinutes, 60));
+        List<String> params = new ArrayList<>();
+        params.add(queryParam("bucket_minutes", Integer.toString(boundedBucket)));
+        addOptionalParam(params, "host", host);
+        addOptionalParam(params, "since", since);
+        addOptionalParam(params, "until", until);
+
+        URI uri = URI.create(analyticsEndpoint + "?" + String.join("&", params));
+        return sendAuthenticatedGet(
+            uri,
+            pendingAux,
+            MAX_RESPONSE_BYTES,
+            AlertParser::parseAnalyticsResponse,
+            "Analytics refresh already in progress."
+        );
+    }
+
+    public CompletableFuture<DetectionSettings> fetchSettings() {
+        return sendAuthenticatedGet(
+            settingsEndpoint,
+            pendingAux,
+            MAX_EVENT_RESPONSE_BYTES,
+            AlertParser::parseSettingsResponse,
+            "Settings request already in progress."
+        );
+    }
+
+    public CompletableFuture<DetectionSettings> updateSettings(DetectionSettings settings) {
+        if (!pendingAux.tryAcquire()) {
             return CompletableFuture.failedFuture(
-                new IllegalStateException("Alert refresh already in progress.")
+                new IllegalStateException("Settings update already in progress.")
             );
         }
-
-        URI uri = URI.create(alertsBaseEndpoint + "?limit=" + boundedLimit);
 
         HttpRequest request;
         try {
             request = HttpRequest.newBuilder()
-                .uri(uri)
+                .uri(settingsEndpoint)
                 .timeout(Duration.ofSeconds(3))
+                .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
                 .header("X-BurpGuard-Token", token)
-                .GET()
+                .PUT(HttpRequest.BodyPublishers.ofString(settings.toJson()))
                 .build();
         } catch (RuntimeException error) {
-            pendingAlerts.release();
+            pendingAux.release();
             return CompletableFuture.failedFuture(
-                new IllegalStateException("Failed to construct alert request.")
+                new IllegalStateException("Failed to construct settings request.")
             );
         }
 
@@ -222,20 +319,89 @@ public class BackendClient {
                             "Backend returned HTTP " + statusCode
                         );
                     }
-                    String body = readBoundedUtf8(bodyStream, MAX_RESPONSE_BYTES);
-                    return AlertParser.parseAlertsResponse(body);
+                    String body = readBoundedUtf8(bodyStream, MAX_EVENT_RESPONSE_BYTES);
+                    return AlertParser.parseSettingsResponse(body);
                 } catch (IllegalStateException error) {
                     throw error;
                 } catch (IOException error) {
-                    throw new IllegalStateException("Failed to read alert response.");
+                    throw new IllegalStateException("Failed to read settings response.");
                 }
-            }).whenComplete((result, error) -> pendingAlerts.release());
+            }).whenComplete((result, error) -> pendingAux.release());
         } catch (RuntimeException error) {
-            pendingAlerts.release();
+            pendingAux.release();
             return CompletableFuture.failedFuture(
-                new IllegalStateException("Alert request submission failed.")
+                new IllegalStateException("Settings request submission failed.")
             );
         }
+    }
+
+    private <T> CompletableFuture<T> sendAuthenticatedGet(
+        URI uri,
+        Semaphore guard,
+        int maxBytes,
+        Function<String, T> parser,
+        String busyMessage
+    ) {
+        if (!guard.tryAcquire()) {
+            return CompletableFuture.failedFuture(
+                new IllegalStateException(busyMessage)
+            );
+        }
+
+        HttpRequest request;
+        try {
+            request = HttpRequest.newBuilder()
+                .uri(uri)
+                .timeout(Duration.ofSeconds(3))
+                .header("Accept", "application/json")
+                .header("X-BurpGuard-Token", token)
+                .GET()
+                .build();
+        } catch (RuntimeException error) {
+            guard.release();
+            return CompletableFuture.failedFuture(
+                new IllegalStateException("Failed to construct request.")
+            );
+        }
+
+        try {
+            return client.sendAsync(
+                request,
+                HttpResponse.BodyHandlers.ofInputStream()
+            ).thenApply(response -> {
+                int statusCode = response.statusCode();
+                try (InputStream bodyStream = response.body()) {
+                    if (statusCode != 200) {
+                        throw new IllegalStateException(
+                            "Backend returned HTTP " + statusCode
+                        );
+                    }
+                    String body = readBoundedUtf8(bodyStream, maxBytes);
+                    return parser.apply(body);
+                } catch (IllegalStateException error) {
+                    throw error;
+                } catch (IOException error) {
+                    throw new IllegalStateException("Failed to read backend response.");
+                }
+            }).whenComplete((result, error) -> guard.release());
+        } catch (RuntimeException error) {
+            guard.release();
+            return CompletableFuture.failedFuture(
+                new IllegalStateException("Backend request submission failed.")
+            );
+        }
+    }
+
+    private static void addOptionalParam(List<String> params, String key, String value) {
+        if (value != null && !value.isBlank()) {
+            params.add(queryParam(key, value));
+        }
+    }
+
+    private static String queryParam(String key, String value) {
+        return URLEncoder.encode(key, StandardCharsets.UTF_8)
+            + "="
+            + URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
     public CompletableFuture<Boolean> checkHealth() {

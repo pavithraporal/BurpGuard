@@ -71,6 +71,122 @@ public final class AlertParser {
         return new AlertResponse(alerts, count, total, limit, offset);
     }
 
+    public static EventResponse parseEventsResponse(String json) {
+        Map<String, Object> obj = parseRootObject(json, MAX_INPUT_LENGTH, "events_response");
+        String status = requireString(obj, "status");
+        if (!"ok".equals(status)) {
+            throw new IllegalArgumentException("Unexpected events API status");
+        }
+
+        List<Object> rawEvents = requireArray(obj, "events");
+        List<EventRecord> events = new ArrayList<>(rawEvents.size());
+        for (Object item : rawEvents) {
+            Map<String, Object> e = requireObject(item, "event");
+            events.add(new EventRecord(
+                requireLong(e, "id"),
+                requireInt(e, "request_id"),
+                requireString(e, "timestamp"),
+                requireString(e, "host"),
+                requireInt(e, "port"),
+                requireBoolean(e, "https"),
+                requireString(e, "method"),
+                requireString(e, "path"),
+                requireInt(e, "status_code"),
+                requireString(e, "outcome")
+            ));
+        }
+
+        return new EventResponse(
+            events,
+            requireInt(obj, "count"),
+            requireInt(obj, "total"),
+            requireInt(obj, "limit"),
+            requireInt(obj, "offset")
+        );
+    }
+
+    public static AnalyticsSummary parseAnalyticsResponse(String json) {
+        Map<String, Object> obj = parseRootObject(json, MAX_INPUT_LENGTH, "analytics_response");
+        String status = requireString(obj, "status");
+        if (!"ok".equals(status)) {
+            throw new IllegalArgumentException("Unexpected analytics API status");
+        }
+
+        List<Object> rawHosts = requireArray(obj, "hosts");
+        List<String> hosts = new ArrayList<>(rawHosts.size());
+        for (Object item : rawHosts) {
+            if (!(item instanceof String host)) {
+                throw new IllegalArgumentException("Expected string host entry");
+            }
+            hosts.add(host);
+        }
+
+        Map<String, Object> sev = requireObject(obj.get("severity_counts"), "severity_counts");
+
+        List<Object> rawTimeline = requireArray(obj, "timeline");
+        List<TimelineBucket> timeline = new ArrayList<>(rawTimeline.size());
+        for (Object item : rawTimeline) {
+            Map<String, Object> b = requireObject(item, "timeline_bucket");
+            timeline.add(new TimelineBucket(
+                requireString(b, "bucket_start"),
+                requireInt(b, "total_events"),
+                requireInt(b, "failure_events"),
+                requireInt(b, "unknown_events"),
+                requireInt(b, "alerts")
+            ));
+        }
+
+        return new AnalyticsSummary(
+            requireInt(obj, "total_events"),
+            requireInt(obj, "failure_events"),
+            requireInt(obj, "unknown_events"),
+            requireInt(obj, "total_alerts"),
+            requireInt(obj, "monitored_hosts"),
+            hosts,
+            requireInt(sev, "LOW"),
+            requireInt(sev, "MEDIUM"),
+            requireInt(sev, "HIGH"),
+            requireInt(sev, "CRITICAL"),
+            timeline
+        );
+    }
+
+    public static DetectionSettings parseSettingsResponse(String json) {
+        Map<String, Object> obj = parseRootObject(json, MAX_EVENT_RESPONSE_LENGTH, "settings_response");
+        String status = requireString(obj, "status");
+        if (!"ok".equals(status)) {
+            throw new IllegalArgumentException("Unexpected settings API status");
+        }
+
+        Map<String, Object> settings = requireObject(obj.get("settings"), "settings");
+        return new DetectionSettings(
+            requireInt(settings, "failure_threshold"),
+            requireInt(settings, "time_window_seconds"),
+            requireInt(settings, "alert_cooldown_seconds")
+        );
+    }
+
+    private static Map<String, Object> parseRootObject(String json, int maxLen, String name) {
+        if (json == null || json.length() > maxLen) {
+            throw new IllegalArgumentException("Invalid or oversized payload for " + name);
+        }
+        JsonCursor cursor = new JsonCursor(json);
+        Object root = cursor.parseValue(0);
+        cursor.skipWhitespace();
+        if (!cursor.isAtEnd()) {
+            throw new IllegalArgumentException("Trailing content after JSON object");
+        }
+        return requireObject(root, name);
+    }
+
+    private static boolean requireBoolean(Map<String, Object> obj, String key) {
+        Object value = obj.get(key);
+        if (!(value instanceof Boolean bool)) {
+            throw new IllegalArgumentException("Expected boolean for " + key);
+        }
+        return bool;
+    }
+
     private static AlertRecord toAlertRecord(Map<String, Object> obj) {
         return new AlertRecord(
             requireLong(obj, "id"),
