@@ -9,8 +9,34 @@ public final class AlertParser {
 
     private static final int MAX_DEPTH = 16;
     private static final int MAX_INPUT_LENGTH = 256 * 1024;
+    private static final int MAX_EVENT_RESPONSE_LENGTH = 16 * 1024;
 
     private AlertParser() {
+    }
+
+    public static String parseEventStatus(String json) {
+        if (json == null || json.length() > MAX_EVENT_RESPONSE_LENGTH) {
+            throw new IllegalArgumentException("Invalid or oversized event response");
+        }
+
+        JsonCursor cursor = new JsonCursor(json);
+        Object root = cursor.parseValue(0);
+        cursor.skipWhitespace();
+        if (!cursor.isAtEnd()) {
+            throw new IllegalArgumentException("Trailing content after JSON object");
+        }
+
+        Map<String, Object> obj = requireObject(root, "event_response");
+        String status = requireString(obj, "status");
+        if (!"received".equals(status)) {
+            throw new IllegalArgumentException("Unexpected event API status");
+        }
+
+        String detectionStatus = requireString(obj, "detection_status");
+        return switch (detectionStatus) {
+            case "NO_ALERT", "ALERT_CREATED", "ALERT_SUPPRESSED", "DETECTION_ERROR" -> detectionStatus;
+            default -> throw new IllegalArgumentException("Unexpected detection_status value");
+        };
     }
 
     public static AlertResponse parseAlertsResponse(String json) {

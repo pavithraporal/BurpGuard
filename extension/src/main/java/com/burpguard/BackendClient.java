@@ -21,6 +21,7 @@ public class BackendClient {
 
     private static final String DEFAULT_BASE_URL = "http://127.0.0.1:5000";
     private static final int MAX_RESPONSE_BYTES = 256 * 1024;
+    private static final int MAX_EVENT_RESPONSE_BYTES = 16 * 1024;
     private static final int DEFAULT_ALERT_LIMIT = 50;
     private static final int MAX_ALERT_LIMIT = 200;
 
@@ -125,7 +126,7 @@ public class BackendClient {
 
             client.sendAsync(
                 request,
-                HttpResponse.BodyHandlers.discarding()
+                HttpResponse.BodyHandlers.ofInputStream()
             ).whenComplete((response, error) -> {
 
                 pendingEvents.release();
@@ -139,17 +140,33 @@ public class BackendClient {
                     return;
                 }
 
-                if (response.statusCode() == 200) {
+                int statusCode = response.statusCode();
+                try (InputStream bodyStream = response.body()) {
+                    if (statusCode != 200) {
+                        errorLogger.accept(
+                            "Backend rejected event: HTTP " + statusCode
+                        );
+                        return;
+                    }
 
-                    outputLogger.accept(
-                        "Backend event accepted."
+                    String body = readBoundedUtf8(
+                        bodyStream,
+                        MAX_EVENT_RESPONSE_BYTES
                     );
+                    String detectionStatus = AlertParser.parseEventStatus(body);
 
-                } else {
-
+                    if ("DETECTION_ERROR".equals(detectionStatus)) {
+                        errorLogger.accept(
+                            "Backend event stored, but threat detection failed (DETECTION_ERROR)."
+                        );
+                    } else {
+                        outputLogger.accept(
+                            "Backend event accepted (" + detectionStatus + ")."
+                        );
+                    }
+                } catch (IOException | IllegalArgumentException | IllegalStateException parseError) {
                     errorLogger.accept(
-                        "Backend rejected event: HTTP "
-                        + response.statusCode()
+                        "Backend event accepted with unexpected detection response."
                     );
                 }
             });

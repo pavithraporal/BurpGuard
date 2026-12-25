@@ -22,13 +22,46 @@ public class TrafficHandler implements HttpHandler {
         this.backendClient = backendClient;
     }
 
+    private static final String LAB_HOST_PATTERN =
+        "[a-zA-Z0-9-]+\\.web-security-academy\\.net";
+
+    private boolean isAuthorizedLabHost(HttpRequest request) {
+        String host = request.httpService().host();
+        return host != null && host.matches(LAB_HOST_PATTERN);
+    }
+
     private boolean isAuthenticationRequest(HttpRequest request) {
 
         return "POST".equals(request.method())
             && "/login".equals(request.pathWithoutQuery())
-            && request.httpService().host().matches(
-                "[a-zA-Z0-9-]+\\.web-security-academy\\.net"
+            && isAuthorizedLabHost(request);
+    }
+
+    private void logSkippedAuthCandidate(HttpRequest request) {
+        if (!isAuthorizedLabHost(request)) {
+            return;
+        }
+        String path = request.pathWithoutQuery();
+        if (path == null || !path.startsWith("/login")) {
+            return;
+        }
+        String host = request.httpService().host();
+        String method = request.method();
+        if (!request.isInScope()) {
+            api.logging().logToOutput(
+                "AUTH SKIPPED: Out of scope"
+                + " | Method: " + method
+                + " | Host: " + host
+                + " | Path: " + path
             );
+        } else if (!isAuthenticationRequest(request)) {
+            api.logging().logToOutput(
+                "AUTH SKIPPED: Filter mismatch"
+                + " | Method: " + method
+                + " | Host: " + host
+                + " | Path: " + path
+            );
+        }
     }
 
     private String classifyAuthenticationOutcome(
@@ -50,6 +83,7 @@ public class TrafficHandler implements HttpHandler {
         if (!request.isInScope()
             || !isAuthenticationRequest(request)) {
 
+            logSkippedAuthCandidate(request);
             return RequestToBeSentAction.continueWith(request);
         }
 
