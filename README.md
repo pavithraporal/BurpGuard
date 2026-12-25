@@ -74,7 +74,7 @@ java -Djava.awt.headless=true \
 - `./scripts/benchmark.py` — synthetic temp-DB benchmark (ingestion, alerts, analytics, concurrent mixed workload).
 - `./scripts/package_release.sh` — builds reproducible `dist/burpguard-1.0.0-release.tar.gz` + `SHA256SUMS` (excludes credentials, runtime data, `.venv`, backups).
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for security boundaries/limitations and [RELEASE_INSTALL.md](RELEASE_INSTALL.md) for deployment steps.
+See [ARCHITECTURE.md](ARCHITECTURE.md), [THREAT_MODEL.md](THREAT_MODEL.md), [RELEASE_INSTALL.md](RELEASE_INSTALL.md), and [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ### Git Checkpoints & Rollback
 - Local repository only (no remote). Excluded from tracking via `.gitignore`: `config/`, `backend/data/`, `.venv/`, `extension/target/`, `dist/`, `backups/`, `*.bak`.
@@ -83,7 +83,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for security boundaries/limitations and [
   - `phase8-baseline` — validated Phase 8 snapshot (`6e6b9e9`).
   - `phase9-baseline` — validated Phase 9 hardening snapshot (`483f8cf`).
   - `phase10-baseline` — validated Phase 10 monitoring & analytics snapshot (`7250358`).
-  - `phase11-baseline` — validated Phase 11 release engineering snapshot.
+  - `phase11-baseline` — validated Phase 11 release engineering snapshot (`7b75c2f`).
+  - `phase12-baseline` / `v1.0.0-rc.1` — validated Phase 12 release candidate.
 - Revert working tree changes without removing manual backups:
   ```bash
   git restore <file>
