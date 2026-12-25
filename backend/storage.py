@@ -81,3 +81,79 @@ def store_event(event, db_path=None):
             ))
 
             return cursor.lastrowid
+
+
+def list_events(
+    db_path=None,
+    limit=50,
+    offset=0,
+    host=None,
+    outcome=None,
+    since=None,
+    until=None
+):
+    clauses = []
+    params = []
+
+    if host is not None:
+        clauses.append("host = ?")
+        params.append(host)
+
+    if outcome is not None:
+        clauses.append("outcome = ?")
+        params.append(outcome)
+
+    if since is not None:
+        clauses.append("julianday(timestamp) >= julianday(?)")
+        params.append(since)
+
+    if until is not None:
+        clauses.append("julianday(timestamp) <= julianday(?)")
+        params.append(until)
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    with closing(open_connection(db_path)) as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM auth_events {where_sql}",
+            params
+        ).fetchone()[0]
+
+        rows = conn.execute(
+            f"""
+            SELECT
+                id,
+                request_id,
+                timestamp,
+                host,
+                port,
+                https,
+                method,
+                path,
+                status_code,
+                outcome
+            FROM auth_events
+            {where_sql}
+            ORDER BY julianday(timestamp) DESC, id DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, limit, offset]
+        ).fetchall()
+
+    events = [
+        {
+            "id": row[0],
+            "request_id": row[1],
+            "timestamp": row[2],
+            "host": row[3],
+            "port": row[4],
+            "https": bool(row[5]),
+            "method": row[6],
+            "path": row[7],
+            "status_code": row[8],
+            "outcome": row[9],
+        }
+        for row in rows
+    ]
+
+    return events, total

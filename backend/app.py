@@ -1,15 +1,30 @@
 
 import hmac
+import json
+import os
 import re
 import sqlite3
+import tempfile
 from pathlib import Path
 
 from flask import Flask, request, jsonify
 
 from validator import validate_event
-from storage import DB_PATH, initialize_database, store_event
+from detection_config import (
+    SETTINGS_BOUNDS,
+    default_detection_settings,
+    validate_detection_settings,
+)
+from storage import (
+    DB_PATH,
+    initialize_database,
+    list_events,
+    parse_utc_timestamp,
+    store_event,
+)
 from detector import detect_threat
 from alert_storage import (
+    get_analytics_summary,
     initialize_alert_table,
     list_alerts,
     store_alert,
@@ -27,13 +42,33 @@ ALLOWED_ALERT_PARAMS = {
     "host",
     "severity",
     "detection_type",
+    "since",
+    "until",
+}
+ALLOWED_EVENT_PARAMS = {
+    "limit",
+    "offset",
+    "host",
+    "outcome",
+    "since",
+    "until",
+}
+ALLOWED_ANALYTICS_PARAMS = {
+    "host",
+    "since",
+    "until",
+    "bucket_minutes",
 }
 ALLOWED_SEVERITIES = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
+ALLOWED_OUTCOMES = {"FAILURE", "UNKNOWN"}
 HOST_PATTERN = re.compile(r"[a-zA-Z0-9-]+\.web-security-academy\.net")
 DETECTION_TYPE_PATTERN = re.compile(r"[A-Z0-9_]{1,64}")
 MAX_ALERT_LIMIT = 200
 DEFAULT_ALERT_LIMIT = 50
 MAX_ALERT_OFFSET = 100000
+DEFAULT_BUCKET_MINUTES = 5
+MAX_BUCKET_MINUTES = 60
+SETTINGS_FILENAME = "detection_settings.json"
 
 
 def _parse_bounded_int(raw_value, name, minimum, maximum):
@@ -43,6 +78,64 @@ def _parse_bounded_int(raw_value, name, minimum, maximum):
     if not minimum <= value <= maximum:
         return None, f"Invalid {name}"
     return value, None
+
+
+def _parse_time_range(args):
+    since = args.get("since")
+    until = args.get("until")
+    since_dt = None
+    until_dt = None
+
+    if since is not None:
+        try:
+            since_dt = parse_utc_timestamp(since)
+        except ValueError:
+            return None, None, "Invalid since timestamp"
+
+    if until is not None:
+        try:
+            until_dt = parse_utc_timestamp(until)
+        except ValueError:
+            return None, None, "Invalid until timestamp"
+
+    if since_dt is not None and until_dt is not None and since_dt > until_dt:
+        return None, None, "Invalid time range"
+
+    return since, until, None
+
+
+def _load_detection_settings(settings_path):
+    defaults = default_detection_settings()
+    if not settings_path.exists():
+        return defaults
+    try:
+        raw = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return defaults
+    if validate_detection_settings(raw) is not None:
+        return defaults
+    return raw
+
+
+def _save_detection_settings(settings_path, settings):
+    settings_path.parent.mkdir(mode=0o700, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=settings_path.parent,
+        prefix=".settings_",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(settings, handle, indent=2)
+            handle.write("\n")
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, settings_path)
+    except OSError:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def create_app(token=None, db_path=None):
@@ -64,12 +157,15 @@ def create_app(token=None, db_path=None):
         raise RuntimeError("Invalid backend authentication token")
 
     target_db = DB_PATH if db_path is None else Path(db_path)
+    settings_path = target_db.parent / SETTINGS_FILENAME
 
     app.config["BACKEND_TOKEN"] = backend_token
     app.config["DB_PATH"] = target_db
+    app.config["SETTINGS_PATH"] = settings_path
 
     initialize_database(target_db)
     initialize_alert_table(target_db)
+    app.config["DETECTION_SETTINGS"] = _load_detection_settings(settings_path)
 
     @app.before_request
     def authenticate_api():
@@ -158,6 +254,13 @@ def create_app(token=None, db_path=None):
                     "message": "Invalid detection_type"
                 }), 400
 
+        since, until, err = _parse_time_range(request.args)
+        if err:
+            return jsonify({
+                "status": "error",
+                "message": err
+            }), 400
+
         try:
             alerts, total = list_alerts(
                 db_path=app.config["DB_PATH"],
@@ -165,7 +268,9 @@ def create_app(token=None, db_path=None):
                 offset=offset,
                 host=host,
                 severity=severity,
-                detection_type=detection_type
+                detection_type=detection_type,
+                since=since,
+                until=until
             )
         except sqlite3.Error:
             app.logger.error("Alert retrieval failed")
@@ -181,6 +286,200 @@ def create_app(token=None, db_path=None):
             "total": total,
             "limit": limit,
             "offset": offset
+        }), 200
+
+    @app.route("/api/events", methods=["GET"])
+    def get_events():
+
+        unexpected = set(request.args.keys()) - ALLOWED_EVENT_PARAMS
+        if unexpected:
+            return jsonify({
+                "status": "error",
+                "message": "Unexpected query parameter"
+            }), 400
+
+        limit = DEFAULT_ALERT_LIMIT
+        if "limit" in request.args:
+            limit, err = _parse_bounded_int(
+                request.args.get("limit", ""),
+                "limit",
+                1,
+                MAX_ALERT_LIMIT
+            )
+            if err:
+                return jsonify({
+                    "status": "error",
+                    "message": err
+                }), 400
+
+        offset = 0
+        if "offset" in request.args:
+            offset, err = _parse_bounded_int(
+                request.args.get("offset", ""),
+                "offset",
+                0,
+                MAX_ALERT_OFFSET
+            )
+            if err:
+                return jsonify({
+                    "status": "error",
+                    "message": err
+                }), 400
+
+        host = request.args.get("host")
+        if host is not None:
+            if len(host) > 253 or not HOST_PATTERN.fullmatch(host):
+                return jsonify({
+                    "status": "error",
+                    "message": "Invalid host"
+                }), 400
+
+        outcome = request.args.get("outcome")
+        if outcome is not None and outcome not in ALLOWED_OUTCOMES:
+            return jsonify({
+                "status": "error",
+                "message": "Invalid outcome"
+            }), 400
+
+        since, until, err = _parse_time_range(request.args)
+        if err:
+            return jsonify({
+                "status": "error",
+                "message": err
+            }), 400
+
+        try:
+            events, total = list_events(
+                db_path=app.config["DB_PATH"],
+                limit=limit,
+                offset=offset,
+                host=host,
+                outcome=outcome,
+                since=since,
+                until=until
+            )
+        except sqlite3.Error:
+            app.logger.error("Event retrieval failed")
+            return jsonify({
+                "status": "error",
+                "message": "Event retrieval failed"
+            }), 500
+
+        return jsonify({
+            "status": "ok",
+            "events": events,
+            "count": len(events),
+            "total": total,
+            "limit": limit,
+            "offset": offset
+        }), 200
+
+    @app.route("/api/analytics", methods=["GET"])
+    def get_analytics():
+
+        unexpected = set(request.args.keys()) - ALLOWED_ANALYTICS_PARAMS
+        if unexpected:
+            return jsonify({
+                "status": "error",
+                "message": "Unexpected query parameter"
+            }), 400
+
+        host = request.args.get("host")
+        if host is not None:
+            if len(host) > 253 or not HOST_PATTERN.fullmatch(host):
+                return jsonify({
+                    "status": "error",
+                    "message": "Invalid host"
+                }), 400
+
+        bucket_minutes = DEFAULT_BUCKET_MINUTES
+        if "bucket_minutes" in request.args:
+            bucket_minutes, err = _parse_bounded_int(
+                request.args.get("bucket_minutes", ""),
+                "bucket_minutes",
+                1,
+                MAX_BUCKET_MINUTES
+            )
+            if err:
+                return jsonify({
+                    "status": "error",
+                    "message": err
+                }), 400
+
+        since, until, err = _parse_time_range(request.args)
+        if err:
+            return jsonify({
+                "status": "error",
+                "message": err
+            }), 400
+
+        try:
+            summary = get_analytics_summary(
+                db_path=app.config["DB_PATH"],
+                host=host,
+                since=since,
+                until=until,
+                bucket_minutes=bucket_minutes
+            )
+        except sqlite3.Error:
+            app.logger.error("Analytics retrieval failed")
+            return jsonify({
+                "status": "error",
+                "message": "Analytics retrieval failed"
+            }), 500
+
+        return jsonify({
+            "status": "ok",
+            **summary
+        }), 200
+
+    @app.route("/api/settings", methods=["GET"])
+    def get_settings():
+        return jsonify({
+            "status": "ok",
+            "settings": app.config["DETECTION_SETTINGS"],
+            "defaults": default_detection_settings(),
+            "bounds": {
+                key: {"min": bounds[0], "max": bounds[1]}
+                for key, bounds in SETTINGS_BOUNDS.items()
+            },
+        }), 200
+
+    @app.route("/api/settings", methods=["PUT"])
+    def update_settings():
+        if not request.is_json:
+            return jsonify({
+                "status": "error",
+                "message": "Content-Type must be application/json"
+            }), 400
+
+        data = request.get_json(silent=True)
+        if data is None:
+            return jsonify({
+                "status": "error",
+                "message": "Invalid JSON payload"
+            }), 400
+
+        err = validate_detection_settings(data)
+        if err:
+            return jsonify({
+                "status": "error",
+                "message": err
+            }), 400
+
+        try:
+            _save_detection_settings(app.config["SETTINGS_PATH"], data)
+        except OSError:
+            app.logger.error("Settings persistence failed")
+            return jsonify({
+                "status": "error",
+                "message": "Settings storage failed"
+            }), 500
+
+        app.config["DETECTION_SETTINGS"] = dict(data)
+        return jsonify({
+            "status": "ok",
+            "settings": app.config["DETECTION_SETTINGS"],
         }), 200
 
     @app.route("/api/events", methods=["POST"])
@@ -225,13 +524,24 @@ def create_app(token=None, db_path=None):
         alert_id = None
         detection_status = "NO_ALERT"
 
+        settings = app.config["DETECTION_SETTINGS"]
+
         try:
 
-            alert = detect_threat(data, db_path=current_db)
+            alert = detect_threat(
+                data,
+                db_path=current_db,
+                threshold=settings["failure_threshold"],
+                window_seconds=settings["time_window_seconds"]
+            )
 
             if alert is not None:
 
-                alert_id = store_alert(alert, db_path=current_db)
+                alert_id = store_alert(
+                    alert,
+                    db_path=current_db,
+                    cooldown_seconds=settings["alert_cooldown_seconds"]
+                )
 
                 if alert_id is not None:
 

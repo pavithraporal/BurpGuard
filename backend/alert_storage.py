@@ -1,6 +1,6 @@
 
 from contextlib import closing
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from storage import open_connection, parse_utc_timestamp
 from detection_config import ALERT_COOLDOWN_SECONDS
@@ -28,15 +28,19 @@ def initialize_alert_table(db_path=None):
             """)
 
 
-def store_alert(alert, db_path=None):
+def store_alert(
+    alert,
+    db_path=None,
+    cooldown_seconds=ALERT_COOLDOWN_SECONDS
+):
     current_time = parse_utc_timestamp(alert["timestamp"])
 
     cooldown_start = current_time - timedelta(
-        seconds=ALERT_COOLDOWN_SECONDS
+        seconds=cooldown_seconds
     )
 
     cooldown_end = current_time + timedelta(
-        seconds=ALERT_COOLDOWN_SECONDS
+        seconds=cooldown_seconds
     )
 
     with closing(open_connection(db_path)) as conn:
@@ -91,7 +95,9 @@ def list_alerts(
     offset=0,
     host=None,
     severity=None,
-    detection_type=None
+    detection_type=None,
+    since=None,
+    until=None
 ):
     clauses = []
     params = []
@@ -107,6 +113,14 @@ def list_alerts(
     if detection_type is not None:
         clauses.append("detection_type = ?")
         params.append(detection_type)
+
+    if since is not None:
+        clauses.append("julianday(timestamp) >= julianday(?)")
+        params.append(since)
+
+    if until is not None:
+        clauses.append("julianday(timestamp) <= julianday(?)")
+        params.append(until)
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
@@ -150,4 +164,169 @@ def list_alerts(
     ]
 
     return alerts, total
+
+
+def get_analytics_summary(
+    db_path=None,
+    host=None,
+    since=None,
+    until=None,
+    bucket_minutes=5,
+    max_buckets=24
+):
+    bucket_seconds = bucket_minutes * 60
+
+    clauses = []
+    params = []
+    if host is not None:
+        clauses.append("host = ?")
+        params.append(host)
+    if since is not None:
+        clauses.append("julianday(timestamp) >= julianday(?)")
+        params.append(since)
+    if until is not None:
+        clauses.append("julianday(timestamp) <= julianday(?)")
+        params.append(until)
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    epoch_expr = "((julianday(timestamp) - 2440587.5) * 86400.0)"
+    bucket_expr = f"(CAST({epoch_expr} / ? AS INTEGER) * ?)"
+
+    with closing(open_connection(db_path)) as conn:
+        event_totals = conn.execute(
+            f"""
+            SELECT
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN outcome = 'FAILURE' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN outcome = 'UNKNOWN' THEN 1 ELSE 0 END), 0)
+            FROM auth_events
+            {where_sql}
+            """,
+            params
+        ).fetchone()
+
+        alert_total = conn.execute(
+            f"SELECT COUNT(*) FROM security_alerts {where_sql}",
+            params
+        ).fetchone()[0]
+
+        severity_rows = conn.execute(
+            f"""
+            SELECT severity, COUNT(*)
+            FROM security_alerts
+            {where_sql}
+            GROUP BY severity
+            """,
+            params
+        ).fetchall()
+
+        host_rows = conn.execute(
+            """
+            SELECT DISTINCT host FROM (
+                SELECT host FROM auth_events
+                UNION
+                SELECT host FROM security_alerts
+            )
+            ORDER BY host ASC
+            LIMIT 100
+            """
+        ).fetchall()
+
+        monitored_hosts_count = conn.execute(
+            """
+            SELECT COUNT(*) FROM (
+                SELECT host FROM auth_events
+                UNION
+                SELECT host FROM security_alerts
+            )
+            """
+        ).fetchone()[0]
+
+        event_buckets = conn.execute(
+            f"""
+            SELECT
+                {bucket_expr} AS bucket_epoch,
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN outcome = 'FAILURE' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN outcome = 'UNKNOWN' THEN 1 ELSE 0 END), 0)
+            FROM auth_events
+            {where_sql}
+            GROUP BY bucket_epoch
+            ORDER BY bucket_epoch DESC
+            LIMIT ?
+            """,
+            [bucket_seconds, bucket_seconds, *params, max_buckets]
+        ).fetchall()
+
+        alert_buckets = conn.execute(
+            f"""
+            SELECT
+                {bucket_expr} AS bucket_epoch,
+                COUNT(*)
+            FROM security_alerts
+            {where_sql}
+            GROUP BY bucket_epoch
+            ORDER BY bucket_epoch DESC
+            LIMIT ?
+            """,
+            [bucket_seconds, bucket_seconds, *params, max_buckets]
+        ).fetchall()
+
+    severity_counts = {
+        "LOW": 0,
+        "MEDIUM": 0,
+        "HIGH": 0,
+        "CRITICAL": 0,
+    }
+    for sev, cnt in severity_rows:
+        if sev in severity_counts:
+            severity_counts[sev] = cnt
+
+    bucket_map = {}
+    for epoch, total_ev, fail_ev, unk_ev in event_buckets:
+        if epoch is None:
+            continue
+        bucket_map[int(epoch)] = {
+            "total_events": total_ev,
+            "failure_events": fail_ev,
+            "unknown_events": unk_ev,
+            "alerts": 0,
+        }
+
+    for epoch, alert_cnt in alert_buckets:
+        if epoch is None:
+            continue
+        key = int(epoch)
+        entry = bucket_map.setdefault(
+            key,
+            {
+                "total_events": 0,
+                "failure_events": 0,
+                "unknown_events": 0,
+                "alerts": 0,
+            }
+        )
+        entry["alerts"] = alert_cnt
+
+    selected_epochs = sorted(bucket_map.keys())[-max_buckets:]
+    timeline = [
+        {
+            "bucket_start": datetime.fromtimestamp(
+                epoch, tz=timezone.utc
+            ).isoformat().replace("+00:00", "Z"),
+            **bucket_map[epoch],
+        }
+        for epoch in selected_epochs
+    ]
+
+    return {
+        "total_events": event_totals[0],
+        "failure_events": event_totals[1],
+        "unknown_events": event_totals[2],
+        "total_alerts": alert_total,
+        "monitored_hosts": monitored_hosts_count,
+        "hosts": [row[0] for row in host_rows],
+        "severity_counts": severity_counts,
+        "timeline": timeline,
+    }
 

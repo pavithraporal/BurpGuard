@@ -12,11 +12,16 @@ from detection_config import (
 )
 
 
-def count_recent_failures(host, timestamp, db_path=None):
+def count_recent_failures(
+    host,
+    timestamp,
+    db_path=None,
+    window_seconds=TIME_WINDOW_SECONDS
+):
     end_time = parse_utc_timestamp(timestamp)
 
     start_time = end_time - timedelta(
-        seconds=TIME_WINDOW_SECONDS
+        seconds=window_seconds
     )
 
     with closing(open_connection(db_path)) as conn:
@@ -37,7 +42,12 @@ def count_recent_failures(host, timestamp, db_path=None):
     return result[0]
 
 
-def detect_threat(event, db_path=None):
+def detect_threat(
+    event,
+    db_path=None,
+    threshold=FAILURE_THRESHOLD,
+    window_seconds=TIME_WINDOW_SECONDS
+):
 
     if event["outcome"] != "FAILURE":
         return None
@@ -45,10 +55,11 @@ def detect_threat(event, db_path=None):
     failure_count = count_recent_failures(
         event["host"],
         event["timestamp"],
-        db_path=db_path
+        db_path=db_path,
+        window_seconds=window_seconds
     )
 
-    if failure_count < FAILURE_THRESHOLD:
+    if failure_count < threshold:
         return None
 
     return {
@@ -57,7 +68,7 @@ def detect_threat(event, db_path=None):
         "host": event["host"],
         "timestamp": event["timestamp"],
         "failure_count": failure_count,
-        "threshold": FAILURE_THRESHOLD,
-        "window_seconds": TIME_WINDOW_SECONDS
+        "threshold": threshold,
+        "window_seconds": window_seconds
     }
 
