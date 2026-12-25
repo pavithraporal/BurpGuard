@@ -11,8 +11,9 @@ backend/data/
 __pycache__/
 *.py[cod]
 
-# Maven build outputs
+# Maven build & release outputs
 extension/target/
+dist/
 
 # Manual backups (kept intact on disk)
 backups/
