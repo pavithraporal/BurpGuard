@@ -9,13 +9,40 @@ from flask import Flask, request, jsonify
 from validator import validate_event
 from storage import DB_PATH, initialize_database, store_event
 from detector import detect_threat
-from alert_storage import initialize_alert_table, store_alert
+from alert_storage import (
+    initialize_alert_table,
+    list_alerts,
+    store_alert,
+)
 
 TOKEN_FILE = (
     Path(__file__).resolve().parent.parent
     / "config"
     / "backend.token"
 )
+
+ALLOWED_ALERT_PARAMS = {
+    "limit",
+    "offset",
+    "host",
+    "severity",
+    "detection_type",
+}
+ALLOWED_SEVERITIES = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
+HOST_PATTERN = re.compile(r"[a-zA-Z0-9-]+\.web-security-academy\.net")
+DETECTION_TYPE_PATTERN = re.compile(r"[A-Z0-9_]{1,64}")
+MAX_ALERT_LIMIT = 200
+DEFAULT_ALERT_LIMIT = 50
+MAX_ALERT_OFFSET = 100000
+
+
+def _parse_bounded_int(raw_value, name, minimum, maximum):
+    if not raw_value.isascii() or not raw_value.isdigit():
+        return None, f"Invalid {name}"
+    value = int(raw_value)
+    if not minimum <= value <= maximum:
+        return None, f"Invalid {name}"
+    return value, None
 
 
 def create_app(token=None, db_path=None):
@@ -45,9 +72,9 @@ def create_app(token=None, db_path=None):
     initialize_alert_table(target_db)
 
     @app.before_request
-    def authenticate_event():
+    def authenticate_api():
 
-        if request.path == "/api/events":
+        if request.path == "/api" or request.path.startswith("/api/"):
 
             supplied_token = request.headers.get(
                 "X-BurpGuard-Token", ""
@@ -68,6 +95,92 @@ def create_app(token=None, db_path=None):
         return jsonify({
             "status": "healthy",
             "service": "BurpGuard Backend"
+        }), 200
+
+    @app.route("/api/alerts", methods=["GET"])
+    def get_alerts():
+
+        unexpected = set(request.args.keys()) - ALLOWED_ALERT_PARAMS
+        if unexpected:
+            return jsonify({
+                "status": "error",
+                "message": "Unexpected query parameter"
+            }), 400
+
+        limit = DEFAULT_ALERT_LIMIT
+        if "limit" in request.args:
+            limit, err = _parse_bounded_int(
+                request.args.get("limit", ""),
+                "limit",
+                1,
+                MAX_ALERT_LIMIT
+            )
+            if err:
+                return jsonify({
+                    "status": "error",
+                    "message": err
+                }), 400
+
+        offset = 0
+        if "offset" in request.args:
+            offset, err = _parse_bounded_int(
+                request.args.get("offset", ""),
+                "offset",
+                0,
+                MAX_ALERT_OFFSET
+            )
+            if err:
+                return jsonify({
+                    "status": "error",
+                    "message": err
+                }), 400
+
+        host = request.args.get("host")
+        if host is not None:
+            if len(host) > 253 or not HOST_PATTERN.fullmatch(host):
+                return jsonify({
+                    "status": "error",
+                    "message": "Invalid host"
+                }), 400
+
+        severity = request.args.get("severity")
+        if severity is not None and severity not in ALLOWED_SEVERITIES:
+            return jsonify({
+                "status": "error",
+                "message": "Invalid severity"
+            }), 400
+
+        detection_type = request.args.get("detection_type")
+        if detection_type is not None:
+            if not DETECTION_TYPE_PATTERN.fullmatch(detection_type):
+                return jsonify({
+                    "status": "error",
+                    "message": "Invalid detection_type"
+                }), 400
+
+        try:
+            alerts, total = list_alerts(
+                db_path=app.config["DB_PATH"],
+                limit=limit,
+                offset=offset,
+                host=host,
+                severity=severity,
+                detection_type=detection_type
+            )
+        except sqlite3.Error:
+            app.logger.error("Alert retrieval failed")
+            return jsonify({
+                "status": "error",
+                "message": "Alert retrieval failed"
+            }), 500
+
+        return jsonify({
+            "status": "ok",
+            "alerts": alerts,
+            "count": len(alerts),
+            "total": total,
+            "limit": limit,
+            "offset": offset
         }), 200
 
     @app.route("/api/events", methods=["POST"])

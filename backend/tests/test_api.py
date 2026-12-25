@@ -1,9 +1,11 @@
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if BACKEND_DIR not in sys.path:
@@ -147,6 +149,112 @@ class TestBackendApi(unittest.TestCase):
         body = resp.get_json()
         self.assertEqual(body["detection_status"], "ALERT_CREATED")
         self.assertGreater(body["alert_id"], first_alert_id)
+
+    def test_all_api_routes_require_authentication(self):
+        for method, path in [
+            ("GET", "/api/alerts"),
+            ("GET", "/api/nonexistent"),
+            ("POST", "/api/events"),
+        ]:
+            for headers in [{}, {"X-BurpGuard-Token": WRONG_TOKEN}]:
+                with self.subTest(method=method, path=path, has_header=bool(headers)):
+                    resp = self.client.open(path, method=method, headers=headers)
+                    self.assertEqual(resp.status_code, 401)
+                    self.assertEqual(resp.get_json()["message"], "Unauthorized")
+
+    def test_get_alerts_empty_db(self):
+        resp = self.client.get("/api/alerts", headers=self.auth_headers)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            resp.get_json(),
+            {
+                "status": "ok",
+                "alerts": [],
+                "count": 0,
+                "total": 0,
+                "limit": 50,
+                "offset": 0,
+            },
+        )
+
+    def test_get_alerts_pagination_and_filters(self):
+        # Create 5 failures on host A (t=0..4) -> alert #1
+        for i in range(5):
+            self.client.post(
+                "/api/events",
+                json=make_event(i + 1, ts_offset=i, host="host-a.web-security-academy.net"),
+                headers=self.auth_headers,
+            )
+        # Create 5 failures on host B (t=10..14) -> alert #2 (newer)
+        for i in range(5):
+            self.client.post(
+                "/api/events",
+                json=make_event(10 + i, ts_offset=10 + i, host="host-b.web-security-academy.net"),
+                headers=self.auth_headers,
+            )
+
+        resp = self.client.get(
+            "/api/alerts?limit=1&offset=0",
+            headers=self.auth_headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertEqual(body["status"], "ok")
+        self.assertEqual(body["total"], 2)
+        self.assertEqual(body["count"], 1)
+        self.assertEqual(body["limit"], 1)
+        self.assertEqual(body["offset"], 0)
+        alert = body["alerts"][0]
+        self.assertEqual(alert["host"], "host-b.web-security-academy.net")
+        self.assertEqual(alert["severity"], "MEDIUM")
+        self.assertEqual(alert["detection_type"], "POTENTIAL_BRUTE_FORCE")
+        self.assertEqual(alert["failure_count"], 5)
+        self.assertEqual(alert["threshold"], 5)
+        self.assertEqual(alert["window_seconds"], 60)
+        self.assertIn("id", alert)
+        self.assertIn("timestamp", alert)
+
+        resp = self.client.get(
+            "/api/alerts?host=host-a.web-security-academy.net&severity=MEDIUM&detection_type=POTENTIAL_BRUTE_FORCE",
+            headers=self.auth_headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        filtered = resp.get_json()
+        self.assertEqual(filtered["total"], 1)
+        self.assertEqual(filtered["alerts"][0]["host"], "host-a.web-security-academy.net")
+
+    def test_get_alerts_rejects_invalid_query_params(self):
+        for query in [
+            "unknown=1",
+            "limit=0",
+            "limit=201",
+            "limit=-5",
+            "limit=abc",
+            "offset=-1",
+            "offset=100001",
+            "offset=1.5",
+            "host=evil.example.com",
+            "host=' OR '1'='1",
+            "severity=INVALID",
+            "severity=medium",
+            "detection_type=bad-type!",
+        ]:
+            with self.subTest(query=query):
+                resp = self.client.get(
+                    f"/api/alerts?{query}",
+                    headers=self.auth_headers,
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertEqual(resp.get_json()["status"], "error")
+
+    def test_get_alerts_handles_sqlite_error(self):
+        with patch("app.list_alerts", side_effect=sqlite3.OperationalError("boom")):
+            resp = self.client.get("/api/alerts", headers=self.auth_headers)
+        self.assertEqual(resp.status_code, 500)
+        self.assertEqual(
+            resp.get_json(),
+            {"status": "error", "message": "Alert retrieval failed"},
+        )
 
 
 if __name__ == "__main__":

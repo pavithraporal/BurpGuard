@@ -12,7 +12,7 @@ if BACKEND_DIR not in sys.path:
 
 from storage import initialize_database, store_event
 from detector import detect_threat, count_recent_failures
-from alert_storage import initialize_alert_table, store_alert
+from alert_storage import initialize_alert_table, list_alerts, store_alert
 from detection_config import (
     FAILURE_THRESHOLD,
     TIME_WINDOW_SECONDS,
@@ -203,6 +203,39 @@ class TestDetectionAndCooldown(unittest.TestCase):
         self.assertEqual(self._count_alerts(), 2)
         self.assertEqual(self._count_alerts(HOST_A), 1)
         self.assertEqual(self._count_alerts(HOST_B), 1)
+
+    def test_list_alerts_ordering_pagination_filtering_and_parameterization(self):
+        store_alert(make_alert(BASE_TIME, host=HOST_A, failure_count=5), db_path=self.db_path)
+        store_alert(
+            make_alert(BASE_TIME + timedelta(seconds=120), host=HOST_A, failure_count=6),
+            db_path=self.db_path,
+        )
+        store_alert(
+            make_alert(BASE_TIME + timedelta(seconds=60), host=HOST_B, failure_count=7),
+            db_path=self.db_path,
+        )
+
+        all_alerts, total = list_alerts(db_path=self.db_path, limit=2, offset=0)
+        self.assertEqual(total, 3)
+        self.assertEqual(len(all_alerts), 2)
+        self.assertEqual(all_alerts[0]["host"], HOST_A)
+        self.assertEqual(all_alerts[0]["failure_count"], 6)
+        self.assertEqual(all_alerts[1]["host"], HOST_B)
+
+        page_two, total_two = list_alerts(db_path=self.db_path, limit=2, offset=2)
+        self.assertEqual(total_two, 3)
+        self.assertEqual(len(page_two), 1)
+        self.assertEqual(page_two[0]["failure_count"], 5)
+
+        host_filtered, host_total = list_alerts(db_path=self.db_path, host=HOST_B)
+        self.assertEqual(host_total, 1)
+        self.assertEqual(host_filtered[0]["host"], HOST_B)
+
+        sqli_alerts, sqli_total = list_alerts(
+            db_path=self.db_path, host="' OR '1'='1"
+        )
+        self.assertEqual(sqli_total, 0)
+        self.assertEqual(sqli_alerts, [])
 
 
 if __name__ == "__main__":

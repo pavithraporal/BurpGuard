@@ -87,3 +87,72 @@ def store_alert(alert, db_path=None):
 
             return cursor.lastrowid
 
+
+def list_alerts(
+    db_path=None,
+    limit=50,
+    offset=0,
+    host=None,
+    severity=None,
+    detection_type=None
+):
+    target = DB_PATH if db_path is None else db_path
+
+    clauses = []
+    params = []
+
+    if host is not None:
+        clauses.append("host = ?")
+        params.append(host)
+
+    if severity is not None:
+        clauses.append("severity = ?")
+        params.append(severity)
+
+    if detection_type is not None:
+        clauses.append("detection_type = ?")
+        params.append(detection_type)
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    with closing(sqlite3.connect(target, timeout=5)) as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM security_alerts {where_sql}",
+            params
+        ).fetchone()[0]
+
+        rows = conn.execute(
+            f"""
+            SELECT
+                id,
+                detection_type,
+                severity,
+                host,
+                timestamp,
+                failure_count,
+                threshold,
+                window_seconds
+            FROM security_alerts
+            {where_sql}
+            ORDER BY julianday(timestamp) DESC, id DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, limit, offset]
+        ).fetchall()
+
+    alerts = [
+        {
+            "id": row[0],
+            "detection_type": row[1],
+            "severity": row[2],
+            "host": row[3],
+            "timestamp": row[4],
+            "failure_count": row[5],
+            "threshold": row[6],
+            "window_seconds": row[7],
+        }
+        for row in rows
+    ]
+
+    return alerts, total
+
