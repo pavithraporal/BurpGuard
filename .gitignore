@@ -1,0 +1,26 @@
+# Credentials & runtime data
+config/
+*.token
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Python & caches
+.venv/
+__pycache__/
+*.py[cod]
+
+# Maven build outputs
+extension/target/
+
+# Manual backups (kept intact on disk)
+backups/
+extension/backups/
+*.bak
+
+# Local/OS/IDE noise
+.DS_Store
+*.log
+.idea/
+.vscode/
