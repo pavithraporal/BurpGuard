@@ -1,92 +1,90 @@
-# BurpGuard
+# BurpGuard (`v1.0.1`)
 
-Burp Suite Montoya extension and local Flask/SQLite backend for passive authentication-failure monitoring and brute-force alerting within the authorized `*.web-security-academy.net` lab scope.
+Burp Suite Montoya extension and local Flask/SQLite backend for passive authentication-failure monitoring, brute-force detection, and analytics in authorized `*.web-security-academy.net` lab environments.
 
-## Architecture
+> **Authorized Use Notice:** BurpGuard is built strictly for authorized security testing and PortSwigger Web Security Academy labs (`*.web-security-academy.net`). Only monitor targets you own or have explicit written permission to test.
 
-- **`extension/`** (Java 21, Maven with pinned plugin versions, Montoya API `2026.7`, no extra runtime dependencies):
-  - `BurpGuard` — extension entry point; shares one `BackendClient`, registers HTTP handler, themed Suite tab (`"BurpGuard"`), and unloading handler.
-  - `TrafficHandler` — passive `HttpHandler` for in-scope `POST /login` traffic on `*.web-security-academy.net`; classifies `"Invalid username"` responses as `FAILURE`, else `UNKNOWN`; logs metadata-only `AUTH SKIPPED` reasons for lab-domain `/login` requests skipped due to scope or filter mismatch (no headers, query strings, or bodies).
-  - `AuthEvent` — validated event DTO and JSON serializer.
-  - `BackendClient` — `java.net.http.HttpClient` (`NO_PROXY`, `Redirect.NEVER`, short timeouts, `X-BurpGuard-Token` header); separate concurrency guards for event ingestion (`32`) and alert polling (`2`); bounded responses (`16 KiB` events, `256 KiB` alerts); parses event `detection_status` and logs `DETECTION_ERROR` separately as an error.
-  - `AlertRecord`, `AlertResponse`, `EventRecord`, `EventResponse`, `TimelineBucket`, `AnalyticsSummary`, `DetectionSettings`, `AlertParser` — immutable monitoring DTOs and strict stdlib JSON parser.
-  - `CsvExporter` — metadata-only UTF-8 CSV export with RFC 4180 quoting and spreadsheet formula-injection neutralization (`'`).
-  - `ActivityTimelinePanel` — native Swing `Graphics2D` activity timeline chart (failures, unknown events, alert markers).
-  - `DashboardPanel` — native Swing dashboard with summary metric cards (`Total Events`, `Failures`, `Alerts`, `Monitored Hosts`), host/severity/outcome/time-range filters, tabbed views (**Alerts**, **Event History**, **Activity Timeline**, **Settings**), CSV export, EDT-safe updates, backend health/degraded/auth-error/reconnecting state, optional 10s auto-refresh, and clean shutdown on unload.
-  - `src/test/java/com/burpguard/BurpGuardSelfTest.java` — reproducible stdlib self-test runner (zero test-framework dependencies).
-- **`backend/`** (Python 3.13, Flask `3.1.3`, SQLite):
-  - `app.py` — `create_app(token=None, db_path=None)` factory (import-safe, no credential/DB side effects at import time); protects all `/api/*` routes via constant-time `X-BurpGuard-Token` check.
-  - Endpoints: `GET /health` (unauthenticated); authenticated `POST /api/events`, `GET /api/events`, `GET /api/alerts`, `GET /api/analytics`, `GET /api/settings`, `PUT /api/settings` (parameterized SQL, bounded responses, strict query/time-range validation).
-  - `validator.py` — strict schema and lab-domain validation using shared `parse_utc_timestamp`.
-  - `storage.py`, `alert_storage.py`, `detector.py`, `detection_config.py` — shared `open_connection` helper (`PRAGMA busy_timeout = 5000`, explicit `contextlib.closing`), validated local detection settings (`detection_settings.json`, defaults `5` failures / `60s` window / `120s` cooldown), and symmetric `< cooldown` exclusion to prevent out-of-order concurrent duplicate alerts.
+## Features
+- **Passive Burp Suite monitoring** (`HttpHandler`) restricted to in-scope `POST /login` traffic on `*.web-security-academy.net`; never stores request bodies, cookies, headers, or credentials.
+- **Authenticated local backend** (`127.0.0.1:5000`) with constant-time `X-BurpGuard-Token` verification on all `/api` and `/api/*` routes, strict allowlisted validation, HPP rejection, security headers, and JSON error handling.
+- **Sliding-window brute-force detection** (defaults: `5` failures, `60s` window, `120s` cooldown) with `BEGIN IMMEDIATE` concurrency serialization and symmetric `< cooldown` duplicate suppression.
+- **Native Montoya Swing dashboard** with summary metric cards (`Total Events`, `Failures`, `Alerts`, `Monitored Hosts`), host/severity/outcome/time-range filters, **Alerts** & **Event History** tables, **Activity Timeline** chart, **Settings** tab, and automatic reconnection handling.
+- **Safe metadata-only CSV export** with RFC 4180 quoting and spreadsheet formula-injection neutralization (`'`).
+- **Offline, dependency-minimal engineering:** Zero third-party Java runtime dependencies (stdlib JSON parser & `HttpClient`), reproducible release archive with `SHA256SUMS`, and idempotent Kali Linux scripts.
 
-## Dependencies
+## Screenshots
+- *Dashboard — Alerts & Summary Metrics:* `<!-- Add screenshot: docs/screenshots/alerts.png -->`
+- *Event History & Filters:* `<!-- Add screenshot: docs/screenshots/events.png -->`
+- *Activity Timeline:* `<!-- Add screenshot: docs/screenshots/timeline.png -->`
+- *Detection Settings:* `<!-- Add screenshot: docs/screenshots/settings.png -->`
 
-- **Backend:** See [backend/requirements.txt](backend/requirements.txt) (pinned to the existing `.venv` baseline; Python `3.13`).
-- **Extension:** Java `21`, Maven `3.9+`, `net.portswigger.burp.extensions:montoya-api:2026.7` (`provided` scope). Core Maven plugins (`clean:3.2.0`, `resources:3.4.0`, `compiler:3.15.0`, `surefire:3.5.4`, `jar:3.5.0`) are pinned in [extension/pom.xml](extension/pom.xml).
+## Architecture Summary
+- **`extension/`** (Java 21, Maven, Montoya API `2026.7`, `provided` scope): `BurpGuard`, `TrafficHandler`, `AuthEvent`, `BackendClient`, `AlertParser`, `CsvExporter`, `ActivityTimelinePanel`, `DashboardPanel`, and monitoring DTO records.
+- **`backend/`** (Python 3.13, Flask `3.1.3`, SQLite): `app.py` (`create_app` factory, import-safe), `validator.py`, `storage.py`, `alert_storage.py`, `detector.py`, `detection_config.py`.
+- **`scripts/`**: `setup.sh`, `start_backend.sh`, `health_check.sh`, `validate.sh`, `benchmark.py`, `package_release.sh`.
 
-## Usage
+See [ARCHITECTURE.md](ARCHITECTURE.md) and [THREAT_MODEL.md](THREAT_MODEL.md) for full details.
 
-### Target Scope Requirement
-Add your authorized `*.web-security-academy.net` lab host to Burp Suite **Target → Scope** before testing. Requests outside Burp scope are intentionally ignored by `TrafficHandler` and logged as `AUTH SKIPPED: Out of scope`.
+## Installation & Usage
 
-### Run Backend
+### 1. Initialize Workspace (Idempotent)
 ```bash
-/home/kali/BurpGuard/.venv/bin/python /home/kali/BurpGuard/backend/app.py
+./scripts/setup.sh
 ```
-Listens on `http://127.0.0.1:5000` (`debug=False`). Reads the 64-hex token from `~/BurpGuard/config/backend.token` and stores data in `backend/data/burpguard.db`.
+Creates `config/` and `backend/data/` (`0700`) and generates a CSPRNG `config/backend.token` (`0600`) only if missing.
 
-### Build Extension
+### 2. Install Backend Dependencies
 ```bash
-cd /home/kali/BurpGuard/extension
-mvn -o clean package
-```
-Load `extension/target/burpguard-1.0.0.jar` in Burp Suite under **Extensions → Installed → Add** (Extension type: Java).
-
-## Verification
-
-### Backend Regression Tests (isolated temp SQLite + synthetic token)
-```bash
-/home/kali/BurpGuard/.venv/bin/python -B -m unittest discover -s backend/tests -v
+python3 -m venv .venv
+.venv/bin/pip install -r backend/requirements.txt
 ```
 
-### Java Self-Tests (no extra dependencies)
+### 3. Start & Health-Check Backend
 ```bash
+./scripts/start_backend.sh
+# In another shell:
+./scripts/health_check.sh
+```
+
+### 4. Build & Load Extension in Burp Suite
+```bash
+cd extension && mvn -o clean package
+```
+Load `extension/target/burpguard-1.0.1.jar` in Burp Suite under **Extensions → Installed → Add** (Extension type: **Java**), add your authorized `*.web-security-academy.net` lab host to **Target → Scope**, and open the **BurpGuard** tab.
+
+See [RELEASE_INSTALL.md](RELEASE_INSTALL.md) for binary release installation.
+
+## Validation
+Run all automated checks (import safety, backend `unittest`, offline Maven build, standalone Java self-tests, isolated E2E):
+```bash
+./scripts/validate.sh
+```
+Or run components individually:
+```bash
+.venv/bin/python -B -m unittest discover -s backend/tests -v
 java -Djava.awt.headless=true \
-  -cp /home/kali/BurpGuard/extension/target/test-classes:/home/kali/BurpGuard/extension/target/classes:/home/kali/.m2/repository/net/portswigger/burp/extensions/montoya-api/2026.7/montoya-api-2026.7.jar \
+  -cp "extension/target/test-classes:extension/target/classes:$HOME/.m2/repository/net/portswigger/burp/extensions/montoya-api/2026.7/montoya-api-2026.7.jar" \
   com.burpguard.BurpGuardSelfTest
 ```
 
 ## Troubleshooting
+- **No `AUTH REQUEST` logs or alerts:** Verify the lab host is in **Target → Scope**, exact method/path is `POST /login`, and Proxy requests are forwarded. Check Burp Output for `AUTH SKIPPED:`.
+- **`DETECTION_ERROR` in Burp Errors tab:** Event stored, but detection failed; check backend terminal output.
+- **`Backend: Auth Error`:** Confirm Burp (`~/BurpGuard/config/backend.token`) and backend share the same 64-hex token.
+- **`Backend: Offline (N failed)`:** Start `./scripts/start_backend.sh`; the dashboard reconnects automatically.
 
-- **No `AUTH REQUEST` logs or new alerts:** Confirm the lab host is in **Target → Scope**, method/path is exact `POST /login` (no trailing slash), and Proxy intercepted requests are forwarded. Check Burp extension Output for `AUTH SKIPPED:` lines.
-- **`DETECTION_ERROR` in Burp Errors tab:** The event was stored, but threat detection failed in the backend. Inspect the backend terminal log for database errors.
-- **`Backend: Auth Error` on dashboard:** `/api/alerts` returned HTTP `401`/`403`. Confirm Burp and the backend read the same valid token file.
-- **`Backend: Offline (N failed)`:** Backend is unreachable on `127.0.0.1:5000`. Start `backend/app.py`; the dashboard automatically reconnects on the next refresh.
-- **SQLite WAL mode note:** WAL is intentionally not enabled automatically to avoid altering live database headers without approval.
+## Known Limitations
+- Local loopback HTTP Werkzeug development server only (not intended for network exposure).
+- Same-user OS processes can read `0600` token/database files.
+- SQLite rollback journal mode (`busy_timeout=5000`); WAL mode and epoch-indexed columns deferred.
+- `TrafficHandler` classifies case-insensitive `"Invalid username"` responses as `FAILURE` only.
+- CSV export writes the currently loaded page (up to `50` rows).
+- Standalone Java self-test runner (`BurpGuardSelfTest`) rather than JUnit.
 
-## Operational Scripts & Release Engineering
+## Licensing & Third-Party Notices
+- Original BurpGuard source code is licensed under the **MIT License** — see [LICENSE](LICENSE).
+- Python backend dependencies (`Flask`, `Werkzeug`, `Jinja2`, `click`, `itsdangerous`, `MarkupSafe`) are BSD-licensed; `blinker` is MIT-licensed.
+- `net.portswigger.burp.extensions:montoya-api:2026.7` is a `provided`-scope compile dependency governed by PortSwigger's **Burp Suite Professional Licence Agreement** and is **not redistributed** in this repository or release archive.
 
-- `./scripts/setup.sh [--root <dir>]` — idempotent setup (creates `config/` & `backend/data/` `0700`; creates CSPRNG `backend.token` `0600` only if absent).
-- `./scripts/start_backend.sh [--root <dir>]` — launches `backend/app.py` on `127.0.0.1:5000`.
-- `./scripts/health_check.sh [--url <base_url>]` — read-only stdlib `/health` check.
-- `./scripts/validate.sh` — runs import-safety check, backend `unittest`, offline `mvn -o clean package`, Java self-tests, and isolated E2E test.
-- `./scripts/benchmark.py` — synthetic temp-DB benchmark (ingestion, alerts, analytics, concurrent mixed workload).
-- `./scripts/package_release.sh` — builds reproducible `dist/burpguard-1.0.0-release.tar.gz` + `SHA256SUMS` (excludes credentials, runtime data, `.venv`, backups).
-
-See [ARCHITECTURE.md](ARCHITECTURE.md), [THREAT_MODEL.md](THREAT_MODEL.md), [RELEASE_INSTALL.md](RELEASE_INSTALL.md), and [RELEASE_NOTES.md](RELEASE_NOTES.md).
-
-### Git Checkpoints & Rollback
-- Local repository only (no remote). Excluded from tracking via `.gitignore`: `config/`, `backend/data/`, `.venv/`, `extension/target/`, `dist/`, `backups/`, `*.bak`.
-- Tags:
-  - `phase7-baseline` — pre-Phase 8 snapshot (`55c02dc`).
-  - `phase8-baseline` — validated Phase 8 snapshot (`6e6b9e9`).
-  - `phase9-baseline` — validated Phase 9 hardening snapshot (`483f8cf`).
-  - `phase10-baseline` — validated Phase 10 monitoring & analytics snapshot (`7250358`).
-  - `phase11-baseline` — validated Phase 11 release engineering snapshot (`7b75c2f`).
-  - `phase12-baseline` / `v1.0.0-rc.1` — validated Phase 12 release candidate.
-- Revert working tree changes without removing manual backups:
-  ```bash
-  git restore <file>
-  ```
-  Manual snapshots remain preserved under `backups/` and `extension/backups/`.
+## Git Checkpoints & Rollback
+Tags: `phase7-baseline` (`55c02dc`), `phase8-baseline` (`6e6b9e9`), `phase9-baseline` (`483f8cf`), `phase10-baseline` (`7250358`), `phase11-baseline` (`7b75c2f`), `phase12-baseline` / `v1.0.0-rc.1` / `v1.0.0` (`4342d98`), and `v1.0.1`. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for rollback steps.

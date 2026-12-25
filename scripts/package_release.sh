@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="1.0.0"
+VERSION="1.0.1"
 RELEASE_NAME="burpguard-${VERSION}-release"
 DIST_DIR="${ROOT_DIR}/dist"
 STAGE_DIR="${DIST_DIR}/${RELEASE_NAME}"
@@ -36,7 +36,7 @@ cp "${ROOT_DIR}/scripts/setup.sh" \
    "${ROOT_DIR}/scripts/health_check.sh" \
    "${STAGE_DIR}/scripts/"
 chmod 755 "${STAGE_DIR}/scripts/"*.sh
-cp "${ROOT_DIR}/README.md" "${ROOT_DIR}/ARCHITECTURE.md" "${ROOT_DIR}/RELEASE_INSTALL.md" "${ROOT_DIR}/THREAT_MODEL.md" "${ROOT_DIR}/RELEASE_NOTES.md" "${STAGE_DIR}/"
+cp "${ROOT_DIR}/LICENSE" "${ROOT_DIR}/README.md" "${ROOT_DIR}/ARCHITECTURE.md" "${ROOT_DIR}/RELEASE_INSTALL.md" "${ROOT_DIR}/THREAT_MODEL.md" "${ROOT_DIR}/RELEASE_NOTES.md" "${STAGE_DIR}/"
 
 (
     cd "${STAGE_DIR}"

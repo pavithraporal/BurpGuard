@@ -1,8 +1,13 @@
-# BurpGuard `v1.0.0-rc.1` Release Notes
+# BurpGuard `v1.0.1` Release Notes
 
-**Baseline:** `phase12-baseline` / `v1.0.0-rc.1` (from `phase11-baseline` `7b75c2f`).
+**Baseline:** `v1.0.1` (from `v1.0.0` / `phase12-baseline` `4342d98`).
 
-## Summary of Capabilities
+## Changes in `v1.0.1`
+- Added MIT `LICENSE` (Copyright (c) 2026 Pavithra P) and documented third-party licenses including `montoya-api:2026.7` (`provided` scope, not redistributed).
+- Generalized hardcoded local paths in `README.md` and expanded usage, screenshots placeholders, validation, troubleshooting, and authorized-use documentation.
+- Synchronized Maven, documentation, and reproducible release packaging metadata to `1.0.1` and included `LICENSE` inside the release archive.
+
+## Prior Summary (`v1.0.0`)
 - Passive Montoya API `2026.7` Burp Suite extension for authorized `*.web-security-academy.net` `POST /login` monitoring.
 - Authenticated Flask/SQLite backend (`create_app` factory, import-safe, constant-time token auth on `/api/*`).
 - Sliding-window brute-force detection (defaults: `5` failures / `60s` window / `120s` cooldown) with concurrent race protection.

@@ -1,6 +1,6 @@
 # BurpGuard Release Installation Guide
 
-This package contains a reproducible release of BurpGuard `1.0.0` with **no** credentials, runtime database, virtualenv, or backup files.
+This package contains a reproducible release of BurpGuard `1.0.1` with **no** credentials, runtime database, virtualenv, Montoya dependency JAR, or backup files.
 
 ## Prerequisites
 - Kali Linux (or Linux x86_64)
@@ -9,9 +9,9 @@ This package contains a reproducible release of BurpGuard `1.0.0` with **no** cr
 
 ## 1. Verify Checksums
 ```bash
-sha256sum -c burpguard-1.0.0-release.tar.gz.sha256
-tar -xzf burpguard-1.0.0-release.tar.gz
-cd burpguard-1.0.0-release
+sha256sum -c burpguard-1.0.1-release.tar.gz.sha256
+tar -xzf burpguard-1.0.1-release.tar.gz
+cd burpguard-1.0.1-release
 sha256sum -c SHA256SUMS
 ```
 
@@ -43,7 +43,7 @@ python3 -m venv .venv
 
 ## 6. Load Extension in Burp Suite
 1. Open **Extensions → Installed → Add** (Extension type: **Java**).
-2. Select `extension/burpguard-1.0.0.jar`.
+2. Select `extension/burpguard-1.0.1.jar`.
 3. Add your authorized `*.web-security-academy.net` lab host to **Target → Scope**.
 4. Open the **BurpGuard** Suite tab and confirm `Backend: Online`.
 

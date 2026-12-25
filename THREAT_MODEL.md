@@ -1,4 +1,4 @@
-# BurpGuard Threat Model (`v1.0.0-rc.1`)
+# BurpGuard Threat Model (`v1.0.1`)
 
 ## Assets & Trust Boundaries
 - **Assets:** `config/backend.token` (`0600`), `backend/data/burpguard.db` (`0600`), `backend/data/detection_settings.json` (`0600`), Burp Suite traffic metadata.
