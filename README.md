@@ -65,13 +65,25 @@ java -Djava.awt.headless=true \
 - **`Backend: Offline (N failed)`:** Backend is unreachable on `127.0.0.1:5000`. Start `backend/app.py`; the dashboard automatically reconnects on the next refresh.
 - **SQLite WAL mode note:** WAL is intentionally not enabled automatically to avoid altering live database headers without approval.
 
+## Operational Scripts & Release Engineering
+
+- `./scripts/setup.sh [--root <dir>]` — idempotent setup (creates `config/` & `backend/data/` `0700`; creates CSPRNG `backend.token` `0600` only if absent).
+- `./scripts/start_backend.sh [--root <dir>]` — launches `backend/app.py` on `127.0.0.1:5000`.
+- `./scripts/health_check.sh [--url <base_url>]` — read-only stdlib `/health` check.
+- `./scripts/validate.sh` — runs import-safety check, backend `unittest`, offline `mvn -o clean package`, Java self-tests, and isolated E2E test.
+- `./scripts/benchmark.py` — synthetic temp-DB benchmark (ingestion, alerts, analytics, concurrent mixed workload).
+- `./scripts/package_release.sh` — builds reproducible `dist/burpguard-1.0.0-release.tar.gz` + `SHA256SUMS` (excludes credentials, runtime data, `.venv`, backups).
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for security boundaries/limitations and [RELEASE_INSTALL.md](RELEASE_INSTALL.md) for deployment steps.
+
 ### Git Checkpoints & Rollback
-- Local repository only (no remote). Excluded from tracking via `.gitignore`: `config/`, `backend/data/`, `.venv/`, `extension/target/`, `backups/`, `*.bak`.
+- Local repository only (no remote). Excluded from tracking via `.gitignore`: `config/`, `backend/data/`, `.venv/`, `extension/target/`, `dist/`, `backups/`, `*.bak`.
 - Tags:
   - `phase7-baseline` — pre-Phase 8 snapshot (`55c02dc`).
   - `phase8-baseline` — validated Phase 8 snapshot (`6e6b9e9`).
   - `phase9-baseline` — validated Phase 9 hardening snapshot (`483f8cf`).
-  - `phase10-baseline` — validated Phase 10 monitoring & analytics snapshot.
+  - `phase10-baseline` — validated Phase 10 monitoring & analytics snapshot (`7250358`).
+  - `phase11-baseline` — validated Phase 11 release engineering snapshot.
 - Revert working tree changes without removing manual backups:
   ```bash
   git restore <file>
