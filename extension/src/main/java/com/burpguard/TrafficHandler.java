@@ -14,8 +14,12 @@ public class TrafficHandler implements HttpHandler {
     private final BackendClient backendClient;
 
     public TrafficHandler(MontoyaApi api) {
+        this(api, new BackendClient(api));
+    }
+
+    public TrafficHandler(MontoyaApi api, BackendClient backendClient) {
         this.api = api;
-        this.backendClient = new BackendClient(api);
+        this.backendClient = backendClient;
     }
 
     private boolean isAuthenticationRequest(HttpRequest request) {
